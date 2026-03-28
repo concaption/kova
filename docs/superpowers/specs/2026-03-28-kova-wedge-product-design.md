@@ -1,6 +1,6 @@
 # Kova — Wedge Product Design Spec
 
-## Document Version: 1.1 | Date: 2026-03-28
+## Document Version: 1.2 | Date: 2026-03-28
 
 ---
 
@@ -26,6 +26,13 @@
 18. [OSS Licensing](#18-oss-licensing)
 19. [Video Infrastructure](#19-video-infrastructure)
 20. [Error Handling & Resilience](#20-error-handling--resilience)
+21. [Aggregated Platform Visibility Controls](#21-aggregated-platform-visibility-controls)
+22. [Company Claiming & Profile Merging](#22-company-claiming--profile-merging)
+23. [Board Local Infrastructure](#23-board-local-infrastructure)
+24. [SEO & Organic Growth](#24-seo--organic-growth)
+25. [Viral & Referral Mechanics](#25-viral--referral-mechanics)
+26. [Mobile Strategy](#26-mobile-strategy)
+27. [Accessibility](#27-accessibility)
 
 ---
 
@@ -910,6 +917,7 @@ companies (
   location        text,
   remote_policy   enum(remote, hybrid, onsite),
   source          enum(scraped, manual, connected),
+  claimed_by_board_id uuid REFERENCES boards NULL,  -- set when a company deploys a board and claims this profile
   status          enum(new, contacted, converted, declined, stale),
   created_at      timestamptz,
   updated_at      timestamptz
@@ -935,6 +943,12 @@ boards (
   board_url       text,
   custom_domain   text,
   theme           jsonb DEFAULT '{}',
+  platform_visibility enum(all_jobs, selected_jobs, none) DEFAULT 'all_jobs',
+  -- all_jobs: all jobs appear on kova.sh (default, maximum distribution)
+  -- selected_jobs: only jobs with show_on_platform=true appear
+  -- none: no jobs appear on kova.sh (board-only mode, no aggregated distribution)
+  accept_platform_applications boolean DEFAULT true,
+  -- whether to receive applications from kova.sh candidates
   status          enum(active, disconnected, revoked),
   last_sync_at    timestamptz,
   created_at      timestamptz
@@ -962,6 +976,7 @@ jobs (
   source          enum(connected, scraped, manual),
   source_url      text,
   is_verified     boolean DEFAULT false,
+  show_on_platform boolean DEFAULT true, -- company controls: show on kova.sh aggregated platform?
   status          enum(active, stale, closed, archived),
   first_seen_at   timestamptz,
   last_seen_at    timestamptz,
@@ -2046,3 +2061,466 @@ Degraded Level 3 (Database issues):
 | **Disk/memory** | Railway metrics | > 80% utilization |
 
 All critical alerts route to Slack #alerts. P1 incidents page on-call via PagerDuty/Opsgenie.
+
+---
+
+# 21. Aggregated Platform Visibility Controls
+
+Companies must have full control over whether and how their jobs appear on the aggregated platform (kova.sh).
+
+## 21.1 Visibility Levels
+
+| Level | Behavior | Who Uses This |
+|-------|----------|---------------|
+| **All Jobs** (default) | Every job on the board automatically appears on kova.sh. Maximum distribution. | Most companies — this is the whole value proposition of connecting. |
+| **Selected Jobs** | Only jobs explicitly marked `show_on_platform=true` appear on kova.sh. Per-job toggle in board admin. | Companies that want some roles private (e.g., confidential exec search) while distributing others. |
+| **None** | No jobs appear on kova.sh. Board operates in standalone mode. API key still works for analytics, AI matching for direct applicants, and future HR features. | Stealth-mode companies, companies using Kova board for its UX but not wanting public distribution. |
+
+## 21.2 How It Works
+
+### Board-Level Setting
+
+```
+Board Settings > Distribution
+
+  [x] Show jobs on Kova aggregated platform
+      ( ) All jobs (recommended — maximum candidate reach)
+      ( ) Selected jobs only (choose per job)
+      ( ) None (board-only mode)
+
+  [x] Accept applications from Kova platform
+      When candidates on kova.sh apply to your jobs,
+      receive their applications on your board.
+```
+
+Configurable via:
+- Board admin UI: Settings -> Distribution
+- CLI: `kova board config set platform_visibility all_jobs|selected_jobs|none`
+- API: `PATCH /board/config { "platform_visibility": "selected_jobs" }`
+- Env var: `KOVA_PLATFORM_VISIBILITY=all_jobs` (initial setting, overridable via UI)
+
+### Per-Job Toggle (when board is set to "Selected Jobs")
+
+```
+Job Editor > Distribution
+
+  [x] Show on Kova platform
+      This job will appear on kova.sh and be visible
+      to all candidates searching for roles.
+```
+
+Configurable via:
+- Board admin UI: toggle on each job card or in job editor
+- CLI: `kova jobs update job_abc123 --show-on-platform true`
+- API: `PATCH /jobs/job_abc123 { "show_on_platform": true }`
+
+### Accept Platform Applications Toggle
+
+Separate from visibility. A company might want their jobs visible (for brand awareness / SEO) but not accept applications through Kova — instead redirecting to their own application flow.
+
+| Setting | Behavior |
+|---------|----------|
+| **Accept on** (default) | Candidates on kova.sh see "Apply with Kova" button. Application flows through to the board. |
+| **Accept off** | Candidates on kova.sh see "Apply on company site" button. Redirects to the job's `apply_url` on the company's board. We track the click but not the outcome. |
+
+## 21.3 Sync Protocol Impact
+
+When visibility settings change:
+
+```
+Company sets platform_visibility = "none"
+  -> Board sends sync event: board.visibility_changed { visibility: "none" }
+  -> Cloud removes all jobs from this board from the Typesense search index
+  -> Jobs remain in PostgreSQL (not deleted) with a flag `indexed=false`
+  -> If company switches back to "all_jobs", jobs are re-indexed immediately
+  -> Applications already received are not affected
+```
+
+When a specific job's `show_on_platform` is toggled off:
+
+```
+Job show_on_platform = false
+  -> Board sends sync event: job.updated { show_on_platform: false }
+  -> Cloud removes this job from Typesense search index
+  -> Job remains in PostgreSQL with indexed=false
+  -> Existing applications for this job are not affected
+  -> Match computation skips this job for new candidates
+```
+
+## 21.4 Impact on Other Systems
+
+| System | When visibility = none | When visibility = selected |
+|--------|----------------------|--------------------------|
+| **Aggregated search** | Company's jobs don't appear in search results | Only `show_on_platform=true` jobs appear |
+| **AI matching** | No new matches computed for this company's jobs | Matches only computed for visible jobs |
+| **Job alerts / digests** | Jobs excluded from candidate emails | Only visible jobs included |
+| **Company profile on kova.sh** | Company page exists but shows "No public jobs" | Shows only visible jobs |
+| **Scraping** | If company was previously scraped AND now has a board, scraped jobs are replaced by board status. No visibility = no listings. | Scraped jobs for same role are de-duped against board jobs. |
+| **Analytics** | Board still gets analytics for direct traffic. No aggregated platform views. | Analytics split: direct vs. platform traffic for visible jobs only. |
+
+## 21.5 Default & Incentive Design
+
+Default is **all_jobs** because the flywheel depends on companies sharing their jobs on the platform. But we never force it. The incentive structure:
+
+- Companies with `all_jobs` see a "Kova Distribution" badge on their board showing how many views/applies came from the platform.
+- Companies with `none` see: "You're not distributing on Kova. Your jobs received 0 views from our 48k+ candidate network this week. Turn on distribution?"
+- Gentle nudge, never annoying. Shown once per week max in the board dashboard.
+
+---
+
+# 22. Company Claiming & Profile Merging
+
+When a scraped company deploys a Kova board, they need to "claim" their existing profile and merge data.
+
+## 22.1 The Problem
+
+Before a company deploys a board, they may already exist in our database because:
+- We scraped their jobs from LinkedIn/Greenhouse/their careers page
+- We scraped their company data from Crunchbase/AngelList
+- We scraped their founders for outreach
+
+When they deploy a board and connect, we need to merge the scraped identity with the real company, not create a duplicate.
+
+## 22.2 Claiming Flow
+
+```
+Company deploys board and sets KOVA_API_KEY
+  -> Board registers: POST /boards/register { company_name, website, ... }
+  -> Cloud checks: does a company with this website domain already exist?
+
+  IF MATCH FOUND (domain match):
+    -> Auto-claim: link this board to the existing company record
+    -> Company source changes from "scraped" to "connected"
+    -> Company status changes to "converted"
+    -> Scraped jobs for this company are marked as "superseded"
+       (hidden from search, replaced by board's jobs going forward)
+    -> Scraped company data (description, funding, etc.) preserved as fallback
+       but company can now edit their profile via the board
+    -> Founder outreach sequence for this company is auto-paused
+    -> Notification to our admin: "Company {name} claimed their profile"
+
+  IF NO MATCH:
+    -> Create new company record with source = "connected"
+    -> No merging needed
+
+  IF AMBIGUOUS MATCH (multiple possible matches):
+    -> Queue for manual review by platform admin
+    -> Board functions immediately (new company record created)
+    -> Admin merges records later if needed
+```
+
+## 22.3 Data Merge Rules
+
+| Field | Rule |
+|-------|------|
+| **Name** | Use board-provided name (company knows their own name) |
+| **Website** | Use board-provided (authoritative) |
+| **Description** | Use board-provided if present, else keep scraped |
+| **Logo** | Use board-provided if present, else keep scraped |
+| **Industry, stage, funding** | Keep scraped data as defaults. Company can edit via profile. |
+| **Employee count** | Use board-provided if present, else keep scraped |
+| **Tech stack** | Merge: union of scraped and board-provided |
+| **Founders** | Keep scraped founder records. Link to company membership if same email. |
+| **Jobs** | Scraped jobs marked `superseded`. Board jobs are now the source of truth. |
+| **Outreach history** | Preserved in outreach tables (historical record). Sequence paused. |
+| **Analytics** | Scraped-era analytics preserved. New analytics start fresh for board-era. |
+
+## 22.4 Profile Editing After Claiming
+
+Once claimed, the company can edit their profile from:
+- Board admin UI: Settings -> Company Profile
+- Cloud dashboard: cloud.kova.sh -> Company Profile
+- CLI: `kova board config set company.description "We build..."`
+- API: `PATCH /companies/:id { description: "We build..." }`
+
+Changes propagate to:
+- The company profile page on kova.sh
+- Job cards (company name, logo, stage badge)
+- Search index (company attributes used in filtering)
+
+---
+
+# 23. Board Local Infrastructure
+
+The OSS board needs to run independently. This means it needs its own database and email capability.
+
+## 23.1 Board Database Options
+
+The board needs persistent storage for jobs, applications, team members, and settings. The challenge: one-click deploy to Vercel (which has no persistent storage).
+
+| Deploy Target | Database | How It Works |
+|--------------|----------|-------------|
+| **Vercel** (recommended) | **Neon (serverless Postgres)** or **Turso (SQLite on edge)** | Free tier is sufficient for most boards. Auto-provisioned during `npx create-kova-board`. Connection string set as env var. |
+| **Railway** | **Railway Postgres** | Railway offers one-click Postgres addon. Provisioned automatically. |
+| **Docker (self-hosted)** | **SQLite** (embedded) or **Postgres** (compose service) | docker-compose includes Postgres. For single-server deploys, SQLite works fine (embedded, zero config). |
+| **Netlify** | **Neon or Turso** | Same as Vercel — external serverless DB. |
+
+**Recommended default: Turso (libSQL/SQLite)**
+- Zero-config for simple deploys (embedded SQLite that syncs to edge)
+- Free tier: 500 databases, 9GB storage, 25M row reads/month
+- Works everywhere (Vercel, Railway, Docker, Netlify)
+- Migrations via Drizzle ORM (same as the main platform)
+- For high-traffic boards, upgrade to Neon Postgres
+
+**Setup flow:**
+```
+npx create-kova-board
+  -> "Where are you deploying?" [Vercel / Railway / Docker / Other]
+  -> Vercel: "We'll set up a free Turso database for you"
+     -> Auto-creates Turso database
+     -> Sets TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in .env
+  -> Docker: "Using embedded SQLite (no setup needed)"
+     -> Writes to ./data/kova.db
+  -> Board is ready. All data stored locally.
+```
+
+## 23.2 Board Email Infrastructure
+
+The board needs to send transactional emails: application confirmations to candidates, team invite links, notification digests.
+
+| Scenario | Email Provider | How |
+|----------|---------------|-----|
+| **Board connected to Kova Cloud** (has API key) | **Kova Cloud sends emails on behalf of the board** | Board tells cloud to send email via sync API. Cloud uses Resend. Sender: `notifications@kova.sh` or custom domain. Zero config for the company. |
+| **Board without API key** (standalone mode) | **Company provides SMTP or Resend API key** | Set `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` env vars. Or `RESEND_API_KEY`. Fallback: no emails sent, all notifications are in-app only. |
+
+**Default (connected board):** The board delegates email to Kova Cloud. This means:
+- Zero email config for the company (huge DX win)
+- Emails come from `noreply@kova.sh` (or company's custom domain if configured)
+- Cloud handles deliverability, warming, bounce management
+- Company can see sent emails in their board dashboard
+
+**Standalone fallback:** If the company wants fully self-hosted email:
+```env
+# .env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=hiring@acme.com
+SMTP_PASS=app-specific-password
+EMAIL_FROM=hiring@acme.com
+```
+
+## 23.3 Board-Cloud Data Relationship
+
+```
+Board Local DB (Turso/SQLite/Postgres)     Kova Cloud DB (PostgreSQL)
++---------------------------+              +---------------------------+
+| jobs (source of truth     |  -- sync --> | jobs (copy, indexed for   |
+|  for this company's jobs) |              |  search if visible)       |
+| applications (all apps    | <-- sync --  | applications (apps from   |
+|  including from kova.sh)  |              |  aggregated platform)     |
+| team_members (board auth) |              | company_memberships       |
+| settings (theme, config)  |  -- sync --> | boards (config copy)      |
+| sync_outbox (pending)     |              |                           |
++---------------------------+              +---------------------------+
+```
+
+The board's local DB is the **source of truth** for that company's data. Cloud holds a synced copy for the aggregated platform. If cloud goes down, the board keeps working. If the board goes down, cloud still shows the last-synced data.
+
+---
+
+# 24. SEO & Organic Growth
+
+Kova needs organic traffic. Every job page, company page, and search result should rank in Google.
+
+## 24.1 Job Pages SEO
+
+Every job on kova.sh gets its own URL: `kova.sh/jobs/senior-backend-engineer-at-acme-abc123`
+
+| SEO Element | Implementation |
+|-------------|---------------|
+| **URL structure** | `/jobs/{slugified-title}-at-{company}-{short-id}` — human-readable, keyword-rich |
+| **Title tag** | `{Title} at {Company} | Kova` — e.g., "Senior Backend Engineer at Acme \| Kova" |
+| **Meta description** | AI-generated summary from job description. 155 chars. Includes salary + location. |
+| **Structured data (JSON-LD)** | `JobPosting` schema with title, description, salary, location, datePosted, employmentType, hiringOrganization. Google for Jobs picks this up. |
+| **Open Graph / Twitter cards** | Rich preview when shared on social: company logo, title, salary, location. |
+| **Server-side rendered** | Next.js SSR. Full HTML delivered to crawlers. No client-side-only rendering. |
+| **Sitemap** | Auto-generated sitemap at `kova.sh/sitemap.xml`. Updated daily. Includes all active jobs and company pages. |
+| **Canonical URLs** | If a job exists on kova.sh AND the company's board, kova.sh page has `rel=canonical` pointing to itself. Board page is separate (different domain). |
+
+## 24.2 Company Pages SEO
+
+Every company gets: `kova.sh/companies/{slug}`
+
+Content: company description, funding stage, tech stack, employee count, open roles. Pulled from scraped or claimed data. Updated in real-time.
+
+## 24.3 Search Landing Pages
+
+Auto-generated landing pages for common searches:
+
+```
+kova.sh/remote-engineering-jobs
+kova.sh/startup-jobs-nyc
+kova.sh/series-a-startup-jobs
+kova.sh/backend-engineer-jobs
+kova.sh/jobs-at-yc-startups
+```
+
+These are programmatically generated from popular search queries and job categories. Each has unique content (intro text, filtered results, salary insights). Indexed by Google. Drive long-tail organic traffic.
+
+## 24.4 Google for Jobs Integration
+
+Google for Jobs scrapes `JobPosting` structured data and shows jobs directly in search results. This is free, high-intent traffic.
+
+Requirements:
+- Valid `JobPosting` JSON-LD on every job page
+- `datePosted` and `validThrough` fields
+- Accurate `jobLocation` or `jobLocationType: TELECOMMUTE`
+- `baseSalary` when available
+- Linked `hiringOrganization` with logo
+
+## 24.5 OSS Board SEO
+
+The OSS board also gets SEO benefits:
+- Each job on the company's board is a separate page with `JobPosting` structured data
+- Sitemap auto-generated at `careers.acme.com/sitemap.xml`
+- `robots.txt` allows crawling by default
+- This means company boards rank in Google too — "Acme careers" → their Kova board
+
+---
+
+# 25. Viral & Referral Mechanics
+
+Organic growth beyond scraping and outreach.
+
+## 25.1 Job Sharing
+
+Every job card and job page has share buttons:
+
+| Channel | Format |
+|---------|--------|
+| **Copy link** | One-click copy `kova.sh/jobs/senior-be-at-acme-abc123` |
+| **Twitter/X** | Pre-formatted tweet: "{Company} is hiring a {Title}. {salary} {remote_tag}. Apply: {url}" |
+| **LinkedIn** | Share with rich preview (Open Graph) |
+| **WhatsApp / Telegram** | Direct share link with preview |
+| **Email** | "Send to a friend" — opens email client with pre-filled subject + body |
+
+**Tracked referrals**: Each share generates a unique link (`?ref=share_xyz`). We track:
+- How many people clicked the shared link
+- How many applied
+- Source attribution in analytics ("12 applies came from social shares this week")
+
+## 25.2 Candidate Referrals
+
+Candidates can refer friends:
+
+```
+Candidate Dashboard > Refer a Friend
+  -> Enter friend's email (or share a personal referral link)
+  -> Friend signs up and creates profile
+  -> Referrer gets a notification: "Your friend joined Kova!"
+  -> If friend gets hired through Kova: referrer gets featured on leaderboard
+     (no monetary reward in free phase — recognition only)
+```
+
+**Referral tracking**: `?ref=cand_{candidate_id}` in the invite link. Tracked in analytics.
+
+## 25.3 "Powered by Kova" Flywheel
+
+The BSL license requires "Powered by Kova" on free board deployments. This is a growth engine:
+
+```
+Candidate visits acme.com/careers (Kova board)
+  -> Sees "Powered by Kova" footer link
+  -> Clicks -> lands on kova.sh
+  -> Discovers more jobs from other companies
+  -> Signs up -> creates profile -> applies to multiple companies
+  -> Each new candidate makes the platform more valuable for companies
+```
+
+**Measurement**: Track traffic from `?ref=board_{board_id}`. Attribute new signups to the referring board.
+
+## 25.4 Company Referrals
+
+Companies refer other companies:
+
+```
+Board Dashboard > Refer a Company
+  -> Enter founder's name + email
+  -> Kova sends a warm intro email: "{Company} uses Kova for their careers page.
+     They thought you'd like it. Free, open-source, 5 min deploy."
+  -> If referred company deploys: referring company gets featured as "Kova Community Member"
+```
+
+## 25.5 Content & Community
+
+| Initiative | Description |
+|-----------|-------------|
+| **Salary transparency data** | Aggregate salary data from job postings into public reports. "Startup Salary Report 2026". Link-bait that drives traffic and press. |
+| **Hiring benchmarks** | "Average time-to-hire at Series A startups: 34 days." Public data from platform (anonymized). |
+| **GitHub community** | OSS repo is the community hub. Issues, discussions, PRs. Contributors get recognition. |
+| **Blog** | Hiring tips, startup hiring playbooks, product updates. SEO-optimized content. |
+
+---
+
+# 26. Mobile Strategy
+
+## 26.1 Approach: PWA First, Native Later
+
+| Phase | Platform | Rationale |
+|-------|----------|-----------|
+| **Launch** | Progressive Web App (PWA) | Installable from browser. Push notifications. Offline support. No App Store review. Ships with web codebase — zero extra development. |
+| **Post-PMF** | React Native or Flutter | If usage data shows mobile-heavy candidate base, invest in native. Reuse API layer. |
+
+## 26.2 PWA Capabilities
+
+| Feature | PWA Support |
+|---------|------------|
+| **Install to home screen** | Yes (Add to Home Screen prompt) |
+| **Push notifications** | Yes (Web Push API + Service Worker) |
+| **Offline search results** | Yes (Service Worker caches recent searches) |
+| **Camera for video interviews** | Yes (MediaRecorder API) |
+| **Resume upload** | Yes (file picker) |
+| **Biometric auth** | Yes (WebAuthn — fingerprint/face on supporting devices) |
+
+## 26.3 Mobile-Optimized Screens
+
+All key screens are already designed mobile-first (Section 8). Specific mobile considerations:
+
+| Screen | Mobile Optimization |
+|--------|-------------------|
+| **Job search** | Full-screen search bar. Swipeable job cards (swipe right = save, swipe left = skip). Infinite scroll. |
+| **Job detail** | Bottom sheet that slides up from job card. "Apply" button fixed at bottom of screen. |
+| **Candidate dashboard** | Tab navigation (Matches / Applications / Saved / Profile). Pull-to-refresh. |
+| **Board admin** | Simplified mobile admin: review candidates (approve/reject swipe), view stats. Full management on desktop. |
+| **Notifications** | Native-feeling notification center. Group by type. Quick actions inline. |
+
+## 26.4 Performance Targets (Mobile)
+
+| Metric | Target |
+|--------|--------|
+| **First Contentful Paint** | < 1.5s on 3G |
+| **Largest Contentful Paint** | < 2.5s on 3G |
+| **Time to Interactive** | < 3.5s on 3G |
+| **Lighthouse score** | > 90 (Performance, Accessibility, Best Practices) |
+| **Bundle size** | < 150KB initial JS (gzipped) |
+
+---
+
+# 27. Accessibility
+
+## 27.1 Standards
+
+- **WCAG 2.1 AA** compliance across all public-facing interfaces (kova.sh, OSS board, candidate portal)
+- **Section 508** compliance for potential government/enterprise customers
+- Automated testing with axe-core in CI pipeline. Every PR checked.
+
+## 27.2 Implementation
+
+| Area | Requirements |
+|------|-------------|
+| **Keyboard navigation** | All interactive elements reachable and operable via keyboard. Visible focus indicators. Logical tab order. Skip-to-content links. |
+| **Screen readers** | All images have alt text. Form fields have labels. Dynamic content updates announced via ARIA live regions. Semantic HTML throughout (no div-soup). |
+| **Color contrast** | Minimum 4.5:1 ratio for normal text, 3:1 for large text. Don't convey information by color alone (match scores use numbers + color). |
+| **Motion** | Respect `prefers-reduced-motion`. No auto-playing animations. Disable parallax and transitions for users who prefer reduced motion. |
+| **Text scaling** | All text renders correctly at 200% zoom. No horizontal scrolling at standard zoom levels. |
+| **Forms** | Error messages associated with fields via `aria-describedby`. Inline validation with clear error text. |
+| **Job cards** | Each job card is a single focusable element with meaningful aria-label: "Senior Backend Engineer at Acme, Remote, $150k-$200k, 94% match". |
+| **Search** | Search results announced to screen readers: "12 results found for backend engineer". Filters are accessible dropdowns, not custom inaccessible components. |
+
+## 27.3 Testing
+
+| Level | Tool | When |
+|-------|------|------|
+| **Automated** | axe-core + Playwright | Every PR (CI) |
+| **Manual** | Screen reader testing (VoiceOver, NVDA) | Monthly |
+| **Audit** | Third-party accessibility audit | Before launch, then annually |
