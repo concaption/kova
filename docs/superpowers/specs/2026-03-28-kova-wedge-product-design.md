@@ -1,6 +1,6 @@
 # Kova — Wedge Product Design Spec
 
-## Document Version: 1.3 | Date: 2026-03-28
+## Document Version: 1.4 | Date: 2026-03-28
 
 ---
 
@@ -33,6 +33,11 @@
 25. [Viral & Referral Mechanics](#25-viral--referral-mechanics)
 26. [Mobile Strategy](#26-mobile-strategy)
 27. [Accessibility](#27-accessibility)
+28. [Testing Strategy](#28-testing-strategy)
+29. [Local Development Setup](#29-local-development-setup)
+30. [API Error Format & Rate Limiting](#30-api-error-format--rate-limiting)
+31. [Database Migration Strategy](#31-database-migration-strategy)
+32. [Internationalization](#32-internationalization)
 
 ---
 
@@ -186,6 +191,7 @@ The company-side hero product. A beautiful, self-hosted careers page + job board
 | **Embeddable Widget** | Embed job listings on any existing website via `<script>` tag or iframe. |
 | **ATS Lite** | Basic candidate management: view applicants, star/reject, notes, stages (New -> Reviewing -> Interview -> Offer -> Hired/Rejected). |
 | **Team Collaboration** | Invite team members. Role-based access (admin, hiring manager, viewer). |
+| **Platform Visibility** | Control whether jobs appear on the Kova aggregated platform: all jobs, selected jobs, or none. Per-job toggle available. (See Section 21.) |
 | **Webhook Support** | Fire webhooks on events (new application, job posted, candidate stage change). |
 
 ## 3.2 API Key Mechanics
@@ -290,6 +296,7 @@ Kova's automated growth engine. Runs in the background, continuously finding new
 | **Product Hunt** | Newly launched products -> map to company | Daily |
 | **Tech news** (TechCrunch, etc.) | Funding announcements, launches -> extract company + founder | Real-time (RSS) |
 | **GitHub** | Trending orgs, repos with "we're hiring" in README | Weekly |
+| **X (Twitter)** | Founders posting "we're hiring" tweets, startup launch announcements, funding news | Daily |
 
 **Data per company:**
 
@@ -1275,23 +1282,23 @@ audit_log (
 
 ## 10.3 Tech Stack
 
-| Layer | Technology | Why |
-|-------|-----------|-----|
-| **OSS Job Board** | Next.js 15, Tailwind, TypeScript | One-click Vercel deploy. SSR for SEO. |
-| **Aggregated Platform** | Next.js 15, Tailwind, TypeScript | Shared component library with OSS board. |
-| **API** | Hono or Fastify, TypeScript | Fast, typed, edge-deployable. |
-| **Database** | PostgreSQL 16 | Solid. JSON support. Full-text search. |
-| **Search** | Typesense | Sub-50ms. Typo-tolerant. Easy to run. |
-| **Cache** | Redis | Sessions, rate limiting, queue backing. |
-| **Queue** | BullMQ (Redis-backed) | Scraping, email, AI processing, match computation. |
-| **Scraping** | Python, Playwright, Scrapy | Python dominates scraping. Playwright for JS sites. |
-| **AI** | Claude API (Anthropic) | Resume parsing, job extraction, matching, interviews. |
-| **Email** | Resend | Developer-first. React Email templates. |
-| **Storage** | S3 or Cloudflare R2 | Resumes, logos, video recordings. |
-| **Auth** | Better Auth or Lucia | OAuth for candidates. License keys for boards. API keys for developers. |
-| **Monitoring** | Sentry + Axiom | Errors + logs. |
-| **Deploy** | Vercel (web) + Railway/Fly (API, workers) | Vercel for frontend. Railway for long-running services. |
-| **CI/CD** | GitHub Actions | Standard. Fast. |
+| Layer | Technology | Hosting Options |
+|-------|-----------|----------------|
+| **OSS Job Board** | Next.js 15, Tailwind, TypeScript | Vercel, Netlify, Railway, Docker, any Node host |
+| **Aggregated Platform** | Next.js 15, Tailwind, TypeScript | Same as board. Shared component library. |
+| **API** | Hono, TypeScript | Railway, Fly.io, AWS ECS, Docker, any Node host |
+| **Database** | PostgreSQL 16 | Self-hosted, Neon, Supabase, Railway Postgres, RDS, any Postgres host |
+| **Search** | Typesense | Self-hosted, Typesense Cloud |
+| **Cache & Queue** | Redis + BullMQ | Self-hosted, Upstash, ElastiCache, Railway Redis, any Redis host |
+| **Scraping** | Python, Playwright, Scrapy | Railway, Docker, any Python host |
+| **AI** | Claude API (Anthropic) | Anthropic API (required dependency) |
+| **Email** | SMTP (any provider) | Resend, SendGrid, Postmark, Amazon SES, self-hosted SMTP |
+| **Object Storage** | S3-compatible | AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces |
+| **Auth** | Better Auth | Self-contained within the app |
+| **Monitoring** | OpenTelemetry (standard) | Sentry, Axiom, Datadog, Grafana — any OTEL-compatible backend |
+| **CI/CD** | GitHub Actions | GitHub Actions, GitLab CI, any CI system |
+
+**Principle: No vendor lock-in.** Every component is either open-source or uses standard protocols (Postgres, Redis, S3, SMTP, OTEL). The only hard dependency is the Claude API for AI features — and even that degrades gracefully (Section 20).
 
 ## 10.4 Monorepo Structure
 
@@ -1300,7 +1307,9 @@ kova/
 +-- apps/
 |   +-- web/                  # Aggregated platform + candidate portal (Next.js)
 |   +-- board/                # Open-source job board (Next.js) <- OSS repo
-|   +-- api/                  # REST API (Hono/Fastify)
+|   +-- cloud/                # Cloud dashboard for companies (Next.js) — workspace mgmt, license keys, analytics
+|   +-- admin/                # Internal admin dashboard (Next.js) — scraper mgmt, outreach, moderation
+|   +-- api/                  # REST API (Hono)
 |   +-- scraper/              # Scraping engine (Python)
 |   +-- outreach/             # Email outreach service (Node)
 |   +-- ai/                   # AI processing service (Python)
@@ -1311,6 +1320,7 @@ kova/
 |   +-- cli/                  # @kova/cli
 |   +-- db/                   # Drizzle schema, migrations
 |   +-- ui/                   # Shared UI components (React)
+|   +-- email/                # Email templates (React Email)
 |   +-- config/               # Shared TypeScript/ESLint config
 |   +-- types/                # Shared types (generated from OpenAPI)
 |
@@ -1339,8 +1349,8 @@ kova/
                     |                      |
              +------v------+       +------v------+
              | PostgreSQL   |       |    Redis    |
-             | (Neon or     |       |  (Upstash)  |
-             |  Supabase)   |       +------+------+
+             |              |       |             |
+             +-------------+       +------+------+
              +-------------+               |
                                     +------v------+
                                     |   BullMQ    |
@@ -2090,8 +2100,8 @@ except AIServiceError:
 
 | Component | Failure Mode | Mitigation |
 |-----------|-------------|------------|
-| **PostgreSQL** | Primary down | Neon/Supabase handle automatic failover. Read replicas available. RPO < 1 min. |
-| **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + BullMQ retry). Upstash provides managed failover. |
+| **PostgreSQL** | Primary down | Use managed Postgres with automatic failover, or self-hosted with streaming replication. Read replicas available. RPO < 1 min. |
+| **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + BullMQ retry). Managed Redis providers handle failover automatically. |
 | **Typesense** | Search down | Fall back to PostgreSQL full-text search (slower but functional). |
 | **S3/R2** | Storage down | Extremely rare (11 nines durability). Resume uploads queue locally and retry. |
 | **Vercel** | Frontend down | Cloudflare CDN serves cached pages. API on Railway is independent. |
@@ -2142,7 +2152,7 @@ Degraded Level 3 (Database issues):
 | **Queue depth** | BullMQ dashboard + custom metric | Pending jobs > 10,000 |
 | **Scraper health** | Custom dashboard | Any source error rate > 20% |
 | **AI service** | Custom health check | > 10% failure rate in 5 min window |
-| **Outreach deliverability** | Resend dashboard + custom | Bounce rate > 5% on any domain |
+| **Outreach deliverability** | Email provider dashboard + custom | Bounce rate > 5% on any domain |
 | **Uptime** | Better Uptime or similar | Any service down > 2 min |
 | **Disk/memory** | Railway metrics | > 80% utilization |
 
@@ -2336,42 +2346,31 @@ The board needs persistent storage for jobs, applications, team members, and set
 
 | Deploy Target | Database | How It Works |
 |--------------|----------|-------------|
-| **Vercel** (recommended) | **Neon (serverless Postgres)** | Free tier: 0.5 GB storage, 190 compute hours/month. Auto-provisioned during `npx create-kova-board`. |
+| **Vercel / Netlify** (serverless) | **Any hosted Postgres** (Neon, Supabase, Railway, RDS, etc.) | Serverless hosts have no persistent disk. Provide a `DATABASE_URL` pointing to any Postgres instance. |
 | **Railway** | **Railway Postgres** | Railway offers one-click Postgres addon. Provisioned automatically. |
-| **Docker (self-hosted)** | **Postgres** (compose service) | docker-compose includes Postgres. Zero config. |
-| **Netlify** | **Neon** | Same as Vercel — serverless Postgres. |
+| **Docker (self-hosted)** | **Postgres** (compose service) | docker-compose includes Postgres. Zero config. Best for development and self-hosting. |
 | **VPS (bare metal)** | **Postgres** (system package) | Standard `apt install postgresql`. Most control. |
 
-**Recommended default: Neon (serverless Postgres)**
-
-Why Postgres everywhere (not SQLite):
-- **Concurrent writes**: Multiple candidates applying simultaneously need proper write concurrency. SQLite has a single-writer lock that queues all writes — breaks down at 50+ concurrent users.
-- **Serverless compatibility**: Vercel/Netlify are serverless. SQLite needs local disk (ephemeral on serverless). Turso solves this but adds complexity. Neon is serverless Postgres — purpose-built for this.
-- **Same engine as Kova Cloud**: Board and cloud both use Postgres. Same Drizzle ORM schema. Same migration tooling. Same query patterns. Zero cognitive overhead for contributors.
-- **Scale headroom**: A Series B company processing 10k+ applications/month needs real concurrency. Postgres handles this effortlessly. SQLite would choke on write contention.
-- **Free tier is generous**: Neon free tier (0.5 GB, 190 compute hours) supports boards with up to ~50k applications and 100 concurrent users. Covers 99% of companies.
+**Why Postgres (not SQLite, not MongoDB, not anything else):**
+- **Concurrent writes**: Multiple candidates applying simultaneously need proper write concurrency. SQLite's single-writer lock queues all writes — breaks at 50+ concurrent users.
+- **Same engine everywhere**: Board and cloud both use Postgres. Same Drizzle ORM schema. Same migration tooling. Same query patterns. Zero cognitive overhead.
+- **Serverless compatible**: Postgres works on serverless via connection pooling (PgBouncer, or managed pooling from hosts like Neon/Supabase). Not an issue for traditional hosts.
+- **Scale headroom**: Handles millions of rows and hundreds of concurrent connections effortlessly. No ceiling for any realistic board size.
+- **No vendor lock**: It's just Postgres. Host it anywhere — your own server, Docker, any cloud provider's managed Postgres, or any serverless Postgres service.
 
 **Setup flow:**
 ```
 npx create-kova-board
-  -> "Where are you deploying?" [Vercel / Railway / Docker / Other]
-  -> Vercel: "We'll provision a free Neon Postgres database"
-     -> Auto-creates Neon project + database
-     -> Sets DATABASE_URL in .env
-  -> Railway: "We'll add a Postgres addon to your project"
-     -> Auto-provisions Railway Postgres
-  -> Docker: "Postgres included in docker-compose"
-     -> docker-compose up -> Postgres running on port 5432
-  -> Board is ready. All data stored in Postgres.
+  -> "Enter your Postgres connection string"
+  -> DATABASE_URL=postgres://user:pass@host:5432/kova_board
+  -> Or for Docker: "docker-compose up" (Postgres included, zero config)
+  -> Board runs migrations on first boot -> ready.
 ```
 
-**Scaling path:**
-| Board Size | DB Tier | Cost |
-|-----------|---------|------|
-| Startup (< 500 apps/mo) | Neon Free | $0 |
-| Growing (500-5k apps/mo) | Neon Launch ($19/mo) | $19/mo |
-| Scale (5k-50k apps/mo) | Neon Scale or Railway Pro | $50-100/mo |
-| Enterprise (50k+ apps/mo) | Self-hosted Postgres or Neon Business | $200+/mo |
+For the simplest possible setup (local dev or small deploy):
+```bash
+docker-compose up   # Starts Postgres + the board. Done.
+```
 
 ## 23.2 Board Email Infrastructure
 
@@ -2401,7 +2400,7 @@ EMAIL_FROM=hiring@acme.com
 ## 23.3 Board-Cloud Data Relationship
 
 ```
-Board Local DB (Postgres via Neon)         Kova Cloud DB (PostgreSQL)
+Board Local DB (PostgreSQL)                Kova Cloud DB (PostgreSQL)
 +---------------------------+              +---------------------------+
 | jobs (source of truth     |  -- sync --> | jobs (copy, indexed for   |
 |  for this company's jobs) |              |  search if visible)       |
@@ -2623,3 +2622,342 @@ All key screens are already designed mobile-first (Section 8). Specific mobile c
 | **Automated** | axe-core + Playwright | Every PR (CI) |
 | **Manual** | Screen reader testing (VoiceOver, NVDA) | Monthly |
 | **Audit** | Third-party accessibility audit | Before launch, then annually |
+
+---
+
+# 28. Testing Strategy
+
+## 28.1 Testing Pyramid
+
+```
+          /  E2E Tests  \          ~10% of tests
+         / (Playwright)   \        Critical user flows only
+        /------------------\
+       / Integration Tests   \     ~30% of tests
+      / (API + DB, real deps) \    Every endpoint, every service boundary
+     /------------------------\
+    /      Unit Tests           \  ~60% of tests
+   / (Vitest for TS, pytest     \  Business logic, utilities, helpers
+  /  for Python)                 \
+ /--------------------------------\
+```
+
+## 28.2 What Gets Tested
+
+| Layer | Tool | What | Coverage Target |
+|-------|------|------|----------------|
+| **Unit (TypeScript)** | Vitest | Business logic, utilities, validation, matching algorithm, data transformations | 80%+ |
+| **Unit (Python)** | pytest | Scraper parsers, AI prompt builders, data extraction logic | 80%+ |
+| **Integration (API)** | Vitest + supertest | Every API endpoint against a real Postgres instance. Auth, RBAC, pagination, error cases. | 100% of endpoints |
+| **Integration (Sync)** | Vitest | Board-to-cloud sync protocol. Conflict resolution. Offline recovery. | All sync scenarios |
+| **Integration (Queue)** | Vitest + BullMQ | Job processing: scraping, matching, email, AI. Retry logic. Dead letter queue. | All job types |
+| **E2E (Web)** | Playwright | Critical flows: candidate search + apply, company deploy board + post job, admin moderate job. | Top 10 user flows |
+| **E2E (CLI)** | Shell scripts + assertions | `kova jobs list`, `kova board init`, `kova login` — happy paths. | Core commands |
+| **Visual regression** | Playwright screenshots | Key screens don't change unexpectedly. | Key pages |
+| **Accessibility** | axe-core (in Playwright) | Every page passes WCAG 2.1 AA. | All public pages |
+| **Load** | k6 | API handles 1000 req/s. Search handles 500 concurrent queries. | Pre-launch, then quarterly |
+
+## 28.3 CI Pipeline
+
+```
+Every PR:
+  1. Lint (ESLint, Prettier, Ruff for Python)
+  2. Type check (tsc --noEmit)
+  3. Unit tests (Vitest + pytest, parallel)
+  4. Integration tests (spin up Postgres + Redis in CI, run API tests)
+  5. Build all apps (catch build errors)
+  6. Accessibility check (axe-core on built pages)
+  7. Bundle size check (fail if > threshold)
+
+Every merge to main:
+  8. E2E tests (Playwright against staging)
+  9. Deploy to staging (auto)
+
+Release:
+  10. E2E tests against staging (full suite)
+  11. Deploy to production (manual approval)
+```
+
+## 28.4 Test Database
+
+- CI uses a disposable Postgres instance (GitHub Actions service container)
+- Each test suite gets a fresh database (migrations run before suite, truncate between tests)
+- Test fixtures are minimal — just enough data to test the scenario
+- No shared state between test files (parallel-safe)
+
+---
+
+# 29. Local Development Setup
+
+## 29.1 Prerequisites
+
+```
+Required:
+  - Node.js 20+
+  - Python 3.11+
+  - Docker (for Postgres, Redis, Typesense)
+  - pnpm (package manager)
+
+Optional:
+  - Anthropic API key (for AI features — works without it, just no AI)
+```
+
+## 29.2 Getting Started
+
+```bash
+# Clone
+git clone https://github.com/kova-sh/kova.git
+cd kova
+
+# Install dependencies
+pnpm install
+
+# Start infrastructure (Postgres, Redis, Typesense)
+docker-compose up -d
+
+# Run database migrations
+pnpm db:migrate
+
+# Seed with sample data (optional)
+pnpm db:seed
+
+# Start all apps in dev mode
+pnpm dev
+```
+
+This starts:
+- `localhost:3000` — Aggregated platform (apps/web)
+- `localhost:3001` — OSS job board (apps/board)
+- `localhost:3002` — Cloud dashboard (apps/cloud)
+- `localhost:3003` — Admin dashboard (apps/admin)
+- `localhost:4000` — API (apps/api)
+- `localhost:5432` — PostgreSQL
+- `localhost:6379` — Redis
+- `localhost:8108` — Typesense
+
+## 29.3 Environment Variables
+
+```bash
+# .env.local (auto-loaded by all apps)
+
+# Database (auto-set by docker-compose)
+DATABASE_URL=postgres://kova:kova@localhost:5432/kova_dev
+
+# Redis
+REDIS_URL=redis://localhost:6379
+
+# Typesense
+TYPESENSE_URL=http://localhost:8108
+TYPESENSE_API_KEY=dev-key
+
+# AI (optional — features degrade gracefully without it)
+ANTHROPIC_API_KEY=sk-ant-...
+
+# Email (optional — falls back to console logging in dev)
+SMTP_HOST=
+SMTP_PORT=
+SMTP_USER=
+SMTP_PASS=
+
+# Object storage (optional — falls back to local ./uploads dir in dev)
+S3_ENDPOINT=
+S3_BUCKET=
+S3_ACCESS_KEY=
+S3_SECRET_KEY=
+```
+
+## 29.4 docker-compose.yml
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_USER: kova
+      POSTGRES_PASSWORD: kova
+      POSTGRES_DB: kova_dev
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  typesense:
+    image: typesense/typesense:27.1
+    ports: ["8108:8108"]
+    environment:
+      TYPESENSE_API_KEY: dev-key
+      TYPESENSE_DATA_DIR: /data
+    volumes:
+      - tsdata:/data
+
+volumes:
+  pgdata:
+  tsdata:
+```
+
+## 29.5 Developer Workflows
+
+| Task | Command |
+|------|---------|
+| Run all apps | `pnpm dev` |
+| Run just the API | `pnpm --filter api dev` |
+| Run just the board | `pnpm --filter board dev` |
+| Run tests | `pnpm test` |
+| Run tests for one package | `pnpm --filter api test` |
+| Run linting | `pnpm lint` |
+| Run type check | `pnpm typecheck` |
+| Create a migration | `pnpm db:generate` |
+| Apply migrations | `pnpm db:migrate` |
+| Open DB studio | `pnpm db:studio` (Drizzle Studio) |
+| Reset database | `pnpm db:reset` (drop + migrate + seed) |
+| Build all | `pnpm build` |
+
+---
+
+# 30. API Error Format & Rate Limiting
+
+## 30.1 Error Response Format
+
+All API errors return a consistent JSON structure:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "salary_min must be a positive integer",
+    "details": [
+      {
+        "field": "salary_min",
+        "message": "must be a positive integer",
+        "received": -5000
+      }
+    ],
+    "request_id": "req_abc123def456"
+  }
+}
+```
+
+**Error codes:**
+
+| HTTP Status | Code | When |
+|------------|------|------|
+| 400 | `VALIDATION_ERROR` | Invalid request body, missing required fields, type mismatches |
+| 401 | `UNAUTHORIZED` | Missing or invalid API key / session token |
+| 403 | `FORBIDDEN` | Valid auth but insufficient permissions for this action |
+| 404 | `NOT_FOUND` | Resource doesn't exist or not accessible in this scope |
+| 409 | `CONFLICT` | Duplicate application, email already registered, etc. |
+| 422 | `UNPROCESSABLE` | Valid syntax but business rule violation (e.g., applying to archived job) |
+| 429 | `RATE_LIMITED` | Too many requests. `Retry-After` header included. |
+| 500 | `INTERNAL_ERROR` | Unexpected server error. `request_id` for debugging. |
+| 503 | `SERVICE_UNAVAILABLE` | Dependent service down (AI, search). Includes degradation info. |
+
+## 30.2 Rate Limiting
+
+| Consumer | Limit | Window | Scope |
+|----------|-------|--------|-------|
+| **API key (standard)** | 1,000 requests | Per minute | Per key |
+| **API key (board sync)** | 10,000 requests | Per minute | Per key |
+| **Unauthenticated** | 60 requests | Per minute | Per IP |
+| **Search endpoint** | 100 requests | Per minute | Per IP or key |
+| **Application submit** | 20 applications | Per hour | Per candidate |
+| **Resume upload** | 10 uploads | Per hour | Per candidate |
+| **License key validation** | 60 requests | Per minute | Per key |
+
+**Rate limit headers** (included on every response):
+```
+X-RateLimit-Limit: 1000
+X-RateLimit-Remaining: 847
+X-RateLimit-Reset: 1711648800
+```
+
+**When rate limited** (429 response):
+```json
+{
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "Rate limit exceeded. Try again in 23 seconds.",
+    "retry_after": 23
+  }
+}
+```
+
+**Implementation**: Redis sliding window counter. Key: `ratelimit:{identifier}:{window}`. Atomic increment + TTL.
+
+---
+
+# 31. Database Migration Strategy
+
+## 31.1 Tool
+
+**Drizzle ORM** with Drizzle Kit for migrations. Used across both the cloud platform and the OSS board (same schema package).
+
+## 31.2 Workflow
+
+```
+Developer changes schema in packages/db/schema/
+  -> Run: pnpm db:generate
+  -> Drizzle Kit generates SQL migration file in packages/db/migrations/
+  -> Developer reviews the generated SQL
+  -> Commit migration file with the schema change
+  -> CI runs migrations against test DB to verify
+  -> On deploy: migrations run automatically before app starts
+```
+
+## 31.3 Migration Rules
+
+| Rule | Why |
+|------|-----|
+| **Migrations are forward-only** | No down migrations. If something goes wrong, write a new migration to fix it. Simpler, safer. |
+| **Every migration must be backward-compatible** | The old version of the app must still work after the migration runs. This enables zero-downtime deploys. |
+| **No data-destructive operations without review** | Dropping columns/tables requires explicit approval. Drizzle Kit flags these. |
+| **Migrations run in a transaction** | Each migration is atomic. If it fails, nothing changes. |
+| **Separate schema for board and cloud** | Shared base schema in `packages/db/schema/`. Board-specific tables in `board/` sub-schema. Cloud-specific in `cloud/`. Migrations are scoped. |
+
+## 31.4 OSS Board Migrations
+
+The OSS board runs migrations automatically on startup:
+```
+Board boots up
+  -> Checks migration status (drizzle_migrations table)
+  -> If pending migrations: apply them
+  -> If fresh database: run all migrations from scratch
+  -> App starts
+```
+
+This means board updates (new versions) can include schema changes. The board handles them automatically — no manual migration step for the deployer.
+
+---
+
+# 32. Internationalization
+
+## 32.1 Strategy: English First, i18n-Ready Architecture
+
+| Phase | Scope | When |
+|-------|-------|------|
+| **Launch** | English only. All UI strings externalized (not hardcoded). | Day 1 |
+| **Post-traction** | Add top 5 languages: Spanish, French, German, Portuguese, Japanese. | When we have significant non-English traffic |
+| **Scale** | Community-contributed translations. 20+ languages. | When community is large enough |
+
+## 32.2 Architecture
+
+- All UI strings extracted to locale files: `locales/en.json`, `locales/es.json`, etc.
+- Using `next-intl` (for Next.js apps) — supports server-side rendering of localized content
+- URL structure: `kova.sh/en/jobs/...`, `kova.sh/es/jobs/...` (locale prefix)
+- Default: English. Auto-detected from browser `Accept-Language` header. User can override.
+- API responses are always in English (data is English). UI chrome is localized.
+- Job descriptions stay in their original language (we don't auto-translate job content).
+- Email templates: one per language. Template selection based on user's language preference.
+
+## 32.3 What Gets Localized
+
+| Localized | Not Localized |
+|-----------|--------------|
+| UI labels, buttons, navigation | Job titles and descriptions (company-authored content) |
+| Error messages | API responses |
+| Email subject lines and body templates | Company names, candidate names |
+| Search placeholder text and filters | Scraped data |
+| Notification text | Salary amounts (always in original currency) |
+| Legal text (privacy policy, terms) | Log messages |
