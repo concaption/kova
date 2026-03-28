@@ -1,6 +1,6 @@
 # Kova — Wedge Product Design Spec
 
-## Document Version: 1.0 | Date: 2026-03-28
+## Document Version: 1.1 | Date: 2026-03-28
 
 ---
 
@@ -16,6 +16,16 @@
 8. [UX & Interaction Design](#8-ux--interaction-design)
 9. [API-First Architecture & Developer Experience](#9-api-first-architecture--developer-experience)
 10. [Data Model & Technical Stack](#10-data-model--technical-stack)
+11. [Auth & User System](#11-auth--user-system)
+12. [Admin Dashboard](#12-admin-dashboard)
+13. [Board-to-Cloud Sync Protocol](#13-board-to-cloud-sync-protocol)
+14. [Match Computation Strategy](#14-match-computation-strategy)
+15. [Notification System](#15-notification-system)
+16. [Content Moderation & Spam Prevention](#16-content-moderation--spam-prevention)
+17. [Data Privacy & Candidate Rights](#17-data-privacy--candidate-rights)
+18. [OSS Licensing](#18-oss-licensing)
+19. [Video Infrastructure](#19-video-infrastructure)
+20. [Error Handling & Resilience](#20-error-handling--resilience)
 
 ---
 
@@ -27,7 +37,7 @@ Kova is a **two-sided job marketplace ecosystem** designed as the go-to-market w
 
 ## 1.2 Strategic Context
 
-Kova is not the final product — it's the **trojan horse**. The long-term vision is a unified, AI-native HR platform (HRIS, payroll, performance, engagement, analytics — see SPECS.md). Kova is the free wedge that acquires companies and candidates. Once startups are using Kova to hire, we upsell them into the full HR platform as they scale.
+Kova is not the final product — it's the **trojan horse**. The long-term vision is a unified, AI-native HR platform (HRIS, payroll, performance, engagement, analytics). Kova is the free wedge that acquires companies and candidates. Once startups are using Kova to hire, we upsell them into the full HR platform as they scale.
 
 ```
 FREE: Kova job board + aggregated platform + AI matching
@@ -960,9 +970,74 @@ jobs (
   updated_at      timestamptz
 )
 
--- CANDIDATES
+-- USERS (auth for all user types)
+users (
+  id              uuid PRIMARY KEY,
+  email           text UNIQUE NOT NULL,
+  name            text,
+  avatar_url      text,
+  role            enum(candidate, company_admin, company_member, platform_admin),
+  password_hash   text NULL,           -- null for magic link / OAuth-only users
+  email_verified  boolean DEFAULT false,
+  last_login_at   timestamptz,
+  created_at      timestamptz,
+  updated_at      timestamptz
+)
+
+-- OAUTH ACCOUNTS (Google, GitHub, LinkedIn)
+oauth_accounts (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,
+  provider        enum(google, github, linkedin),
+  provider_id     text NOT NULL,
+  access_token    text,
+  refresh_token   text,
+  expires_at      timestamptz,
+  UNIQUE(provider, provider_id)
+)
+
+-- SESSIONS
+sessions (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,
+  token_hash      text UNIQUE NOT NULL,
+  ip_address      text,
+  user_agent      text,
+  expires_at      timestamptz NOT NULL,
+  created_at      timestamptz
+)
+
+-- API KEYS
+api_keys (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,           -- who created it
+  company_id      uuid REFERENCES companies NULL,  -- scoped to company (for boards)
+  key_hash        text UNIQUE NOT NULL,
+  key_prefix      text NOT NULL,                   -- "kova_live_sk_abc" for display
+  name            text,                             -- "Production Board" etc.
+  scopes          text[] DEFAULT '{}',             -- ["board:sync", "jobs:read", "jobs:write"]
+  last_used_at    timestamptz,
+  expires_at      timestamptz NULL,                -- null = never expires
+  revoked_at      timestamptz NULL,
+  created_at      timestamptz
+)
+
+-- COMPANY MEMBERSHIPS (multi-user access per company)
+company_memberships (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,
+  company_id      uuid REFERENCES companies,
+  role            enum(owner, admin, hiring_manager, viewer),
+  invited_by      uuid REFERENCES users NULL,
+  accepted_at     timestamptz NULL,
+  created_at      timestamptz,
+  UNIQUE(user_id, company_id)
+)
+
+-- CANDIDATES (links to users for auth)
 candidates (
   id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users UNIQUE,
   name            text NOT NULL,
   email           text UNIQUE NOT NULL,
   phone           text,
@@ -977,6 +1052,7 @@ candidates (
   preferences     jsonb DEFAULT '{}',
   profile_completeness int DEFAULT 0,
   status          enum(active, inactive, hired),
+  data_consent_at timestamptz,         -- GDPR: when they consented to data processing
   created_at      timestamptz,
   updated_at      timestamptz
 )
@@ -993,6 +1069,18 @@ candidate_experiences (
   sort_order      int
 )
 
+-- CANDIDATE EDUCATION
+candidate_education (
+  id              uuid PRIMARY KEY,
+  candidate_id    uuid REFERENCES candidates,
+  school          text,
+  degree          text,
+  field           text,
+  start_year      int,
+  end_year        int,
+  sort_order      int
+)
+
 -- CANDIDATE SKILLS
 candidate_skills (
   candidate_id    uuid REFERENCES candidates,
@@ -1000,6 +1088,38 @@ candidate_skills (
   proficiency     int CHECK (proficiency BETWEEN 1 AND 5),
   source          enum(resume, linkedin, self_reported, verified),
   PRIMARY KEY (candidate_id, skill)
+)
+
+-- NOTIFICATIONS
+notifications (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,
+  type            text NOT NULL,       -- "new_match", "application_update", "new_candidate", etc.
+  title           text NOT NULL,
+  body            text,
+  action_url      text,                -- deep link into the app
+  resource_type   text,                -- "job", "application", "candidate"
+  resource_id     uuid,
+  channel         enum(in_app, email, push, slack),
+  status          enum(pending, sent, read, failed),
+  sent_at         timestamptz,
+  read_at         timestamptz,
+  created_at      timestamptz
+)
+
+CREATE INDEX idx_notifications_user ON notifications(user_id, status, created_at DESC);
+
+-- NOTIFICATION PREFERENCES
+notification_preferences (
+  id              uuid PRIMARY KEY,
+  user_id         uuid REFERENCES users,
+  event_type      text NOT NULL,       -- "new_match", "application_created", "weekly_digest"
+  channel_email   boolean DEFAULT true,
+  channel_push    boolean DEFAULT true,
+  channel_slack   boolean DEFAULT false,
+  channel_in_app  boolean DEFAULT true,
+  frequency       enum(instant, daily_digest, weekly_digest, off) DEFAULT 'instant',
+  UNIQUE(user_id, event_type)
 )
 
 -- MATCHES
@@ -1203,3 +1323,726 @@ kova/
           | (search)   |  | (files)    |  | (email)  |
           +------------+  +------------+  +----------+
 ```
+
+---
+
+# 11. Auth & User System
+
+## 11.1 User Types & Auth Methods
+
+| User Type | Auth Method | Flow |
+|-----------|------------|------|
+| **Candidate** | Magic link (primary), Google OAuth, LinkedIn OAuth, GitHub OAuth | Enter email -> click link -> logged in. Or "Sign in with Google/LinkedIn/GitHub". No passwords by default. |
+| **Company Admin** | Magic link (primary), Google OAuth | Sign up -> create company -> get API key. Invite team members via email. |
+| **Company Member** | Invite link -> Magic link / OAuth | Admin invites by email -> member clicks link -> creates account -> auto-joined to company. |
+| **Platform Admin** | Magic link + mandatory TOTP MFA | Internal team only. Elevated access to admin dashboard. MFA enforced. |
+
+**Why magic link as primary**: Startup founders hate password forms. Magic link = enter email, click link, done. Zero friction. Passwords available as optional fallback.
+
+## 11.2 Auth Flows
+
+**Candidate signup:**
+```
+kova.sh -> "Apply" or "Save Job" -> prompted to sign in
+  -> Enter email
+  -> Option A: Magic link sent -> click -> logged in, returned to action
+  -> Option B: "Continue with Google/LinkedIn/GitHub" -> OAuth -> logged in
+  -> First login: auto-create candidate profile (name from OAuth, email verified)
+  -> Resume upload prompted on first visit to dashboard
+```
+
+**Company signup (cloud.kova.sh):**
+```
+cloud.kova.sh/signup -> Enter email + company name
+  -> Magic link sent -> click -> logged in
+  -> Onboarding wizard:
+     1. Company profile (name, website, industry, size)
+     2. Generate API key (shown once, copy to clipboard)
+     3. "Deploy your board" instructions (link to GitHub repo)
+  -> Dashboard available immediately
+```
+
+**OSS board team auth:**
+```
+Board admin (/admin) -> invite team member by email
+  -> Invitee gets email with invite link
+  -> Click -> create account (magic link / OAuth)
+  -> Auto-joined to company with assigned role
+  -> Invite link expires after 7 days
+```
+
+## 11.3 API Key System
+
+**Key format**: `kova_live_sk_` + 32 random alphanumeric chars (e.g., `kova_live_sk_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`)
+
+**Key scopes:**
+
+| Scope | What It Allows | Who Gets It |
+|-------|---------------|-------------|
+| `board:sync` | Sync jobs and receive applications between board and cloud | OSS board (auto-granted) |
+| `jobs:read` | Read job listings | Any API consumer |
+| `jobs:write` | Create, edit, archive jobs | Company admin/member |
+| `candidates:read` | Read candidate profiles (for matched candidates only) | Company with applications |
+| `applications:read` | Read applications for company's jobs | Company admin/member |
+| `applications:write` | Move candidates through stages | Company admin/hiring manager |
+| `analytics:read` | Read board and job analytics | Company admin |
+| `admin:*` | Full platform admin access | Platform admins only |
+
+**Key lifecycle:**
+- Created via dashboard or API (`POST /api-keys`)
+- Stored as bcrypt hash in DB — plaintext shown once at creation, never again
+- `key_prefix` stored for identification in dashboard ("...abc123")
+- Optional expiration date
+- Revocable instantly (soft delete with `revoked_at` timestamp)
+- Rate limited per key (tracked via Redis)
+- Last-used timestamp updated on each request
+
+## 11.4 Session Management
+
+- Sessions stored in PostgreSQL (not Redis — survives cache flush)
+- Session token: signed JWT with short expiry (15 min), auto-refreshed via refresh token (30 days)
+- Refresh token rotation: each refresh issues a new refresh token and invalidates the old one
+- Concurrent sessions allowed (user can be logged in on phone + desktop)
+- "Sign out everywhere" option clears all sessions for a user
+
+## 11.5 Company Roles & Permissions
+
+| Role | Jobs | Candidates | Applications | Settings | Billing | Invite |
+|------|------|-----------|-------------|----------|---------|--------|
+| **Owner** | CRUD | View matched | Advance/reject | Full | Full | Yes |
+| **Admin** | CRUD | View matched | Advance/reject | Full | View | Yes |
+| **Hiring Manager** | View + edit assigned | View for own jobs | Advance/reject own | None | None | No |
+| **Viewer** | View | None | View own | None | None | No |
+
+---
+
+# 12. Admin Dashboard
+
+The internal control panel for operating Kova. Accessible at `admin.kova.sh` to platform admins only.
+
+## 12.1 Dashboard Home
+
+```
++--------------------------------------------------------+
+| KOVA ADMIN                                              |
+|                                                         |
+| PLATFORM METRICS (real-time)                            |
+| Jobs: 12,847  Companies: 2,341  Candidates: 48,392     |
+| Boards: 847   Applications: 156,283                    |
+|                                                         |
+| TODAY                                                   |
+| +42 new companies  +187 new jobs  +923 new candidates   |
+| +12 boards deployed  +3,421 applications                |
+|                                                         |
+| CONVERSION FUNNEL                                       |
+| Discovered: 14,382 -> Contacted: 8,291 -> Replied: 1,204|
+| -> Deployed: 847 -> Active (7d): 623                    |
+| Conversion rate: 5.9% (discovered to deployed)          |
++--------------------------------------------------------+
+```
+
+## 12.2 Modules
+
+### Scraper Management
+
+| Feature | Description |
+|---------|-------------|
+| **Source status** | Health per source (Crunchbase, LinkedIn, YC, etc.). Last run, success rate, error count. Green/yellow/red. |
+| **Job queue** | View pending, running, failed scraping jobs. Retry failed jobs. Pause/resume sources. |
+| **Error logs** | Per-source error logs with stack traces. Alert when error rate exceeds threshold. |
+| **Source config** | Add/edit/disable scraping sources. Set frequency, rate limits, proxy config. |
+| **Stats** | Companies discovered per source per day. Jobs scraped per source. Data quality scores. |
+
+### Company Management
+
+| Feature | Description |
+|---------|-------------|
+| **Company pipeline** | Kanban view: New -> Contacted -> Replied -> Deployed -> Active -> Churned. |
+| **Company detail** | Profile, founder contacts, outreach history, board status, job count, candidate flow. |
+| **Manual add** | Manually add companies + founders to the pipeline (for high-value targets). |
+| **Bulk actions** | Bulk enroll in outreach sequence, bulk tag, bulk update status. |
+| **Company search** | Search/filter by stage, industry, location, employee count, job count, board status. |
+
+### Outreach Management
+
+| Feature | Description |
+|---------|-------------|
+| **Sequence builder** | Create/edit email sequences. Set triggers, delays, templates. |
+| **Campaign analytics** | Per-sequence: sent, delivered, opened, clicked, replied, converted. A/B test results. |
+| **Reply inbox** | Unified inbox for all outreach replies. AI-categorized (interested, not interested, OOO, unsubscribe). Quick actions. |
+| **Sending health** | Domain reputation, bounce rates, spam complaints per sending domain. Warm-up progress. |
+| **Blacklist** | Companies/domains that have opted out. Auto-enforced. |
+
+### Job Moderation
+
+| Feature | Description |
+|---------|-------------|
+| **Moderation queue** | Jobs flagged by AI for review (spam, duplicate, low quality, suspicious). |
+| **Quality scores** | Per-job quality score (0-100). Breakdown: completeness, description quality, company legitimacy. |
+| **Bulk actions** | Approve, reject, merge duplicates, flag for re-scrape. |
+| **Rules engine** | Configure auto-moderation rules: auto-reject if quality < 20, auto-approve if quality > 80 and source is connected. |
+
+### Platform Analytics
+
+| Feature | Description |
+|---------|-------------|
+| **Growth dashboard** | Daily/weekly/monthly: new companies, jobs, candidates, boards, applications. Trend charts. |
+| **Funnel analytics** | Full funnel: job posted -> viewed -> applied -> interview -> hired. Per-source, per-company-stage. |
+| **Search analytics** | Top search queries, zero-result queries, search-to-apply conversion. |
+| **Candidate analytics** | Signup sources, profile completion rates, activity patterns, match distribution. |
+| **System health** | API latency P50/P95/P99, error rates, queue depths, scraper throughput, AI processing times. |
+
+---
+
+# 13. Board-to-Cloud Sync Protocol
+
+## 13.1 Sync Architecture
+
+The OSS board and Kova Cloud communicate via a **push-based protocol with pull fallback**.
+
+```
+OSS Board                          Kova Cloud
+    |                                   |
+    |--- POST /sync/jobs (on change) -->|  Board pushes job changes immediately
+    |                                   |
+    |<-- POST /webhook (new app) -------|  Cloud pushes new applications to board
+    |                                   |
+    |--- GET /sync/pull (every 5min) -->|  Board pulls any missed updates (fallback)
+    |                                   |
+    |<-- GET /sync/pull (every 5min) ---|  Cloud pulls any missed jobs (fallback)
+```
+
+## 13.2 Sync Events
+
+**Board -> Cloud (push on change):**
+
+| Event | Trigger | Payload |
+|-------|---------|---------|
+| `job.created` | New job published on board | Full job object |
+| `job.updated` | Job edited on board | Changed fields + job ID |
+| `job.archived` | Job archived/closed on board | Job ID + status |
+| `company.updated` | Company profile edited | Changed fields |
+| `application.stage_changed` | Candidate moved to new stage on board | Application ID + new stage |
+| `board.heartbeat` | Every 5 minutes | Board URL, job count, uptime |
+
+**Cloud -> Board (push via webhook):**
+
+| Event | Trigger | Payload |
+|-------|---------|---------|
+| `application.created` | Candidate applies via aggregated platform | Candidate name, email, resume URL, match score, answers |
+| `application.updated` | Application status changes on cloud side | Application ID + new data |
+| `candidate.matched` | High-score match computed for a board's job | Candidate summary + match score (company must have job for this candidate to be relevant) |
+
+## 13.3 Conflict Resolution
+
+| Conflict | Resolution |
+|----------|-----------|
+| Job edited on board AND cloud simultaneously | **Last-write-wins** with `updated_at` timestamp. Whichever write is newer takes precedence. |
+| Application stage changed on both sides | **Board wins**. The company's board is the source of truth for their hiring decisions. Cloud syncs to match. |
+| Board offline for > 24 hours | On reconnect, full reconciliation: board sends all current jobs, cloud sends all pending applications. Diff applied. |
+| Duplicate application (candidate applies on both board and cloud) | Deduplicate by `(job_id, candidate_email)`. Keep the earlier application. Merge any additional data from the later one. |
+
+## 13.4 Sync Reliability
+
+| Mechanism | How It Works |
+|-----------|-------------|
+| **Outbox pattern** | Changes on the board are written to a local `sync_outbox` table before being sent. Retried until acknowledged. |
+| **Idempotency keys** | Every sync request includes an idempotency key. Cloud ignores duplicates. |
+| **Pull fallback** | Every 5 minutes, both sides poll for any events they may have missed. Belt-and-suspenders. |
+| **Sync status indicator** | Board admin dashboard shows sync health: "Last synced: 2 seconds ago" or "Sync delayed: retrying..." |
+| **Manual resync** | `kova board sync --force` triggers a full reconciliation on demand. |
+
+## 13.5 Offline Behavior
+
+The OSS board works fully without the cloud connection:
+- Jobs can be created, edited, archived locally
+- Candidates can apply directly on the board
+- All data stored in the board's own database
+- When connection is restored, the outbox drains and everything syncs
+- The only features that require cloud: aggregated platform distribution, AI matching, analytics from external traffic
+
+---
+
+# 14. Match Computation Strategy
+
+## 14.1 The Scale Problem
+
+Naive approach: 100k candidates x 10k jobs = 1 billion match pairs. At 50ms per AI scoring call, that's ~1.5 years of compute time. We need to be smart.
+
+## 14.2 Strategy: Pre-filter, Then Score
+
+```
+Step 1: COARSE FILTER (SQL, instant)
+  - Match candidate preferences to job attributes
+  - Candidate wants "Backend Engineer" + "Remote" + "$150k+"
+  - Filter to jobs matching those preferences
+  - Reduces candidate x job pairs by ~95%
+
+Step 2: SKILL OVERLAP FILTER (SQL/code, fast)
+  - Compute skill intersection between candidate and job
+  - Require at least 30% skill overlap to proceed
+  - Reduces remaining pairs by ~70%
+
+Step 3: AI SCORING (Claude API, slower)
+  - Only for pairs that pass both filters
+  - Full scoring with the 5-factor model (skills, experience, seniority, logistics, salary)
+  - Produces the 0-100 score with explainable breakdown
+
+Effective ratio: ~0.5-2% of all possible pairs get AI-scored
+100k candidates x 10k jobs x 1.5% = 15M scores (manageable)
+```
+
+## 14.3 When Matches Are Computed
+
+| Trigger | What Happens |
+|---------|-------------|
+| **New job posted** | Coarse filter all active candidates -> skill filter -> AI score top 500 candidates for this job. Run as background job. Complete in < 5 minutes. |
+| **New candidate created** | Coarse filter all active jobs -> skill filter -> AI score top 100 jobs for this candidate. Run as background job. Complete in < 2 minutes. |
+| **Candidate updates profile** | Re-score all existing matches for this candidate. Compute new matches if preferences changed. |
+| **Job updated** | Re-score all existing matches for this job if requirements changed. |
+| **Nightly batch** | Full re-computation for any stale matches (> 7 days old) where either party has been updated. Catch-up for anything missed. |
+
+## 14.4 Match Storage & Caching
+
+- Computed matches stored in `matches` table with `computed_at` timestamp
+- Top matches per job cached in Redis (sorted set by score) for fast API response
+- Top matches per candidate cached in Redis for the candidate dashboard
+- Cache invalidated when new matches are computed
+- Match scores are deterministic given the same inputs — no need to recompute if nothing changed
+
+## 14.5 AI Scoring Budget
+
+At scale (100k candidates, 10k jobs):
+- New job: ~500 AI scoring calls = ~$0.50 per new job posted (Claude Haiku for scoring)
+- New candidate: ~100 AI scoring calls = ~$0.10 per new candidate
+- Nightly batch: ~50k re-scores = ~$50/night
+- Monthly AI matching cost at scale: ~$3,000-5,000
+- Use Claude Haiku for scoring (fast, cheap). Reserve Opus/Sonnet for resume parsing and interview analysis.
+
+---
+
+# 15. Notification System
+
+## 15.1 Notification Events
+
+### For Candidates
+
+| Event | Channel | Frequency | Content |
+|-------|---------|-----------|---------|
+| `new_match` | Email, Push, In-app | Instant (batched if > 5/hour) | "New 94% match: Senior Engineer at Acme" |
+| `application_viewed` | Email, In-app | Instant | "Acme viewed your application for Senior Engineer" |
+| `application_stage_changed` | Email, Push, In-app | Instant | "You've moved to Interview stage at Acme" |
+| `application_rejected` | Email, In-app | Instant (delayed 24h from rejection to soften) | "Update on your application at Acme" |
+| `interview_invited` | Email, Push, In-app | Instant | "Acme wants to interview you for Senior Engineer" |
+| `weekly_digest` | Email | Weekly (Monday 9am local) | "Your week: 3 new matches, 1 application viewed, 12 new jobs in your area" |
+| `profile_incomplete` | Email, In-app | Once, 3 days after signup | "Complete your profile to get better matches" |
+
+### For Companies (Board Admins / Hiring Managers)
+
+| Event | Channel | Frequency | Content |
+|-------|---------|-----------|---------|
+| `new_application` | Email, Slack, In-app | Instant | "New candidate for Senior Engineer — 93% match" |
+| `high_match_candidate` | Email, Slack, In-app | Instant (only for score > 90) | "Top candidate alert: Sarah Chen, 96% match for your Senior Engineer role" |
+| `weekly_hiring_digest` | Email | Weekly (Monday 9am) | "This week: 14 new candidates, 3 interviews, top match 95%" |
+| `job_milestone` | Email, In-app | On milestone | "Your Senior Engineer posting hit 500 views" |
+| `board_sync_issue` | Email | On error (debounced 1h) | "Your Kova board hasn't synced in 6 hours" |
+| `interview_completed` | Email, Slack, In-app | Instant | "AI interview complete for Sarah Chen — recommended: Strong Yes" |
+
+### For Platform Admins
+
+| Event | Channel | Frequency |
+|-------|---------|-----------|
+| `scraper_failure` | Slack #alerts | On error (debounced) |
+| `high_bounce_rate` | Slack #alerts | When > 5% bounces on any sending domain |
+| `new_board_deployed` | Slack #wins | Instant |
+| `conversion_milestone` | Slack #wins | On milestones (100th board, 10k jobs, etc.) |
+
+## 15.2 Notification Architecture
+
+```
+Event occurs (e.g., application.created)
+  -> Event emitted to BullMQ notification queue
+  -> Notification worker picks up event
+  -> Looks up user's notification_preferences for this event_type
+  -> For each enabled channel:
+      - in_app: Insert into notifications table
+      - email: Enqueue email send via Resend
+      - push: Send via Web Push API (service worker)
+      - slack: POST to user's connected Slack webhook
+  -> Respect frequency setting:
+      - instant: send now
+      - daily_digest: aggregate, send at 9am local time
+      - weekly_digest: aggregate, send Monday 9am local time
+      - off: skip
+```
+
+## 15.3 Email Templates
+
+Built with React Email. Key templates:
+
+| Template | When | Design |
+|----------|------|--------|
+| **Magic link** | Login/signup | Clean, one big "Sign In" button. Expires in 15 min. |
+| **New match** | High-score job match | Job card with match score, company logo, salary, one-click "Apply" button. |
+| **Application update** | Stage change | Status badge (Applied/Reviewing/Interview/Offer), next steps. |
+| **Weekly digest (candidate)** | Monday 9am | Summary stats + top 5 matches + application updates. |
+| **New candidate (company)** | New application | Candidate summary card: name, headline, match score, skills, "Review" button. |
+| **Weekly digest (company)** | Monday 9am | Applications this week, top candidates, job performance stats. |
+| **Board deployed** | Welcome email after board connects | Congrats + next steps (customize theme, add team, post first job). |
+| **Team invite** | Company member invited | "{Name} invited you to join {Company} on Kova." One-click accept. |
+
+## 15.4 Push Notifications
+
+- Web Push via Service Worker (no native app needed for MVP)
+- Permission requested after second visit (not on first load — reduces dismissal)
+- Push payload: title, body, action URL, icon (company logo for job matches)
+- Fallback: if push not enabled, increase email frequency
+
+## 15.5 Slack Integration
+
+For companies:
+- Connect Slack via OAuth during board setup (optional)
+- Choose a channel for hiring notifications
+- Rich message cards with candidate info and action buttons (Advance / Pass)
+- Actions in Slack update the application stage via API — no need to leave Slack
+
+---
+
+# 16. Content Moderation & Spam Prevention
+
+## 16.1 Job Quality Scoring
+
+Every job (scraped or submitted) gets an automated quality score (0-100):
+
+```
+Quality Score Breakdown:
+  Title quality (0-15):
+    - Has a real job title (not "HIRING!!!" or "Click here") = +10
+    - Title length 3-10 words = +5
+
+  Description quality (0-25):
+    - Length > 200 chars = +5
+    - Length > 500 chars = +5
+    - Contains responsibilities section = +5
+    - Contains requirements section = +5
+    - Not mostly ALL CAPS or emoji spam = +5
+
+  Company legitimacy (0-30):
+    - Company has a website = +5
+    - Website is reachable = +5
+    - Company has > 1 job = +5
+    - Company in our database (scraped/verified) = +10
+    - Company has a connected board = +5
+
+  Completeness (0-20):
+    - Has location or remote tag = +5
+    - Has salary range = +5
+    - Has department = +5
+    - Has seniority level = +5
+
+  Freshness (0-10):
+    - Posted/scraped within 7 days = +10
+    - Posted/scraped within 30 days = +5
+    - Older than 30 days = +0
+```
+
+**Auto-moderation rules:**
+- Score >= 60: Auto-publish
+- Score 30-59: Queue for manual review
+- Score < 30: Auto-reject (log for audit, don't show to candidates)
+- Connected board jobs start with +20 bonus (trusted source)
+
+## 16.2 Spam Detection
+
+| Signal | Detection | Action |
+|--------|-----------|--------|
+| **Duplicate jobs** | Fuzzy title + company match (Levenshtein distance < 3) | Merge and keep the freshest version |
+| **Fake companies** | No website, no LinkedIn, no funding data, suspicious description | Flag for review. Block if confirmed. |
+| **Scam postings** | AI classifier trained on known scam patterns (advance fee, personal info requests, too-good-to-be-true pay) | Auto-reject + add to blocklist |
+| **SEO spam** | Keyword-stuffed descriptions, hidden text, irrelevant content | Auto-reject |
+| **Bulk posting abuse** | Same company posting > 50 identical jobs | Rate limit + flag for review |
+
+## 16.3 Candidate Abuse Prevention
+
+| Signal | Detection | Action |
+|--------|-----------|--------|
+| **Mass applications** | > 50 applications in 24 hours | Rate limit to 20/day. Flag for review. |
+| **Fake profiles** | AI-generated resume text, impossible experience claims, stolen photos | AI detection + manual review queue |
+| **Duplicate accounts** | Same resume uploaded under different emails | Merge prompt. If intentional evasion, block. |
+| **Scraping our data** | Abnormal API usage patterns, high read-to-action ratio | Rate limit. Block if persists. |
+
+## 16.4 Moderation Workflow
+
+```
+Content flagged (by AI, rules, or user report)
+  -> Enters moderation queue in admin dashboard
+  -> Moderator reviews:
+     - Approve (publish / restore)
+     - Reject (remove + notify if company-submitted)
+     - Escalate (unclear case -> senior moderator)
+  -> Decision logged in audit_log with reason
+  -> Patterns from decisions feed back into AI classifier training
+```
+
+---
+
+# 17. Data Privacy & Candidate Rights
+
+## 17.1 GDPR Compliance
+
+| Requirement | Implementation |
+|------------|---------------|
+| **Lawful basis** | Consent for candidates (explicit opt-in at signup). Legitimate interest for scraped company data (public business info). |
+| **Data minimization** | Only collect what's needed. No unnecessary demographic data. |
+| **Right to access (DSAR)** | Candidate can export all their data from Settings -> "Download my data" (JSON/CSV). Auto-generated within 24 hours. |
+| **Right to deletion** | Settings -> "Delete my account". Removes: profile, resume, applications, matches, notifications. Retained (anonymized): aggregate analytics. Completed within 72 hours. |
+| **Right to rectification** | Self-service profile editing covers most cases. Contact support for edge cases. |
+| **Data portability** | Export includes: profile, resume, application history, match scores. Standard JSON format. |
+| **Consent withdrawal** | Candidate can withdraw consent anytime. Triggers same flow as deletion. |
+| **Breach notification** | Automated detection -> notify affected users within 72 hours -> notify supervisory authority if required. |
+
+## 17.2 Candidate Data Visibility Rules
+
+**What companies see BEFORE a candidate applies:**
+- Nothing. Companies cannot browse the candidate database. They only see candidates who apply to their jobs, or who are presented as anonymized match summaries ("5 strong matches available for your Senior Engineer role — deploy a Kova board to receive applications").
+
+**What companies see AFTER a candidate applies:**
+- Full candidate profile: name, email, headline, experience, skills, education, resume, match score breakdown, cover letter, custom answers.
+
+**What companies NEVER see:**
+- Other companies the candidate applied to
+- Candidate's salary expectations (unless candidate opts to share)
+- Application history at other companies
+- Match scores for other companies' jobs
+
+## 17.3 Data Retention
+
+| Data Type | Retention | After Expiry |
+|-----------|----------|-------------|
+| Active candidate profiles | Indefinite while account active | -- |
+| Inactive candidate profiles (no login for 12 months) | Notify at 11 months -> delete at 12 months unless they log back in | Full deletion |
+| Applications | 24 months from application date | Anonymized (candidate_id nulled, aggregate stats kept) |
+| Resumes (files) | Deleted when candidate deletes account or 24 months after last update | Hard delete from S3/R2 |
+| Scraped company data | Indefinite (public business info) | Refreshed or removed when stale |
+| Scraped job data | 90 days after marked stale/closed | Hard delete |
+| Outreach email history | 24 months | Anonymized |
+| Audit logs | 3 years | Archived to cold storage |
+
+## 17.4 Cookie & Tracking Policy
+
+- **No third-party trackers**. No Google Analytics, no Facebook Pixel. We use Plausible or self-hosted analytics (privacy-first, no cookies needed).
+- **Essential cookies only**: session token, CSRF token. No consent banner needed for these.
+- **Optional cookie**: "Remember me" preference. Consent collected if used.
+- **Candidate tracking on aggregated platform**: We track search queries and click events (first-party) for search quality improvement. Anonymized after 90 days.
+- **No selling data**. Ever. Not to recruiters, not to advertisers, not to anyone.
+
+---
+
+# 18. OSS Licensing
+
+## 18.1 License Choice: BSL 1.1 (Business Source License)
+
+The open-source job board uses **BSL 1.1** (same approach as Sentry, MariaDB, CockroachDB, and HashiCorp).
+
+**What this means:**
+
+| Who | Can They Use It? | Details |
+|-----|-----------------|---------|
+| **Startups deploying for themselves** | Yes, completely free | Deploy, customize, use with no restrictions. This is 99% of users. |
+| **Developers contributing** | Yes, fully open | All source code visible. PRs welcome. Fork freely. |
+| **Competitors building a hosted job board service** | No, not without a commercial license | Cannot offer Kova-as-a-service or a competing hosted job board platform using our code. |
+| **After change date (4 years)** | Converts to Apache 2.0 | Full open-source. Anyone can do anything. |
+
+## 18.2 Why BSL Over MIT or AGPL
+
+| License | Pros | Cons | Why Not |
+|---------|------|------|---------|
+| **MIT** | Maximum adoption | Competitors can fork, strip branding, host competing service | We lose our moat |
+| **AGPL** | Forces code sharing for hosted versions | Scares enterprise legal teams, reduces adoption | Adoption matters more than enforcement |
+| **BSL 1.1** | Open code, free for self-hosting, protects against competing services | Technically "source-available" not "open-source" by OSI definition | Best balance of adoption + protection |
+
+## 18.3 "Powered by Kova" Requirement
+
+BSL allows us to require the "Powered by Kova" badge on free deployments. This is critical for the flywheel:
+- Every deployed job board becomes free marketing
+- Candidates see "Powered by Kova" -> visit kova.sh -> sign up
+- Companies see competitors using Kova -> deploy their own
+- Badge can be removed only with a paid commercial license (future monetization lever)
+
+---
+
+# 19. Video Infrastructure
+
+For v2 async video interviews and beyond.
+
+## 19.1 Recording
+
+| Aspect | Design |
+|--------|--------|
+| **Technology** | Browser MediaRecorder API (no third-party SDK needed for MVP). Records to WebM (VP9) or MP4 (H.264). |
+| **UI** | Full-screen recording view. Question displayed at top. Timer countdown. Preview before submit. Re-record allowed (max 2 retries per question). |
+| **Constraints** | Max 2 minutes per answer. Max 5 questions per interview. Total max ~10 min of video per interview. |
+| **Fallback** | If browser doesn't support MediaRecorder (rare), fall back to written response for that question. |
+
+## 19.2 Upload & Storage
+
+```
+Candidate records video in browser
+  -> Chunks uploaded in real-time via tus.io protocol (resumable uploads)
+  -> Stored in S3/R2: /interviews/{interview_id}/{question_index}.webm
+  -> Upload confirmation triggers processing pipeline
+```
+
+| Aspect | Spec |
+|--------|------|
+| **Max file size** | ~50 MB per answer (2 min at 720p) |
+| **Storage per interview** | ~250 MB max (5 questions) |
+| **Storage cost** | R2: $0.015/GB/month. 10k interviews/month = ~2.5 TB = ~$37.50/month |
+| **Retention** | 90 days after interview completion. Then hard delete. Company can download before expiry. |
+| **Access control** | Signed URLs with 1-hour expiry. Only the candidate (their own video) and the company (for their job) can access. |
+
+## 19.3 Processing Pipeline
+
+```
+Video uploaded to S3/R2
+  -> BullMQ job enqueued: "process_interview_video"
+  -> Worker picks up:
+     1. Transcode to MP4 (H.264) if needed (for browser compatibility)
+     2. Generate thumbnail (first frame)
+     3. Extract audio track
+     4. Send audio to transcription (Deepgram API — fast, cheap, accurate)
+     5. Store transcript in interviews.responses[].transcript
+     6. Send transcript to Claude for analysis:
+        - Summarize the answer (2-3 sentences)
+        - Score against the question's rubric (if provided)
+        - Extract key talking points
+        - Flag any concerns
+     7. Update interview status to "completed" when all questions processed
+     8. Notify company: "Interview completed for {candidate}"
+```
+
+## 19.4 Cost Estimates
+
+| Component | Cost per Interview (5 questions) |
+|-----------|--------------------------------|
+| Storage (90 days) | ~$0.004 |
+| Transcription (Deepgram) | ~$0.10 (10 min audio) |
+| AI analysis (Claude Haiku) | ~$0.05 |
+| Transcoding (if needed) | ~$0.02 |
+| **Total** | **~$0.17 per interview** |
+
+At 10k interviews/month: ~$1,700/month. Very manageable.
+
+## 19.5 Future: AI Live Interviewer (v3)
+
+For v3 AI live interviews, the infrastructure extends:
+- **Real-time voice**: WebRTC connection to an AI agent (using Claude or similar with voice I/O)
+- **Turn-based**: AI asks question (TTS) -> candidate speaks (STT) -> AI processes -> follow-up
+- **Latency target**: < 2 seconds between candidate finishing and AI responding
+- **Recording**: Full session recorded for review. Transcript generated in real-time.
+- **Cost**: Higher per interview (~$1-2) due to real-time AI compute and voice APIs
+
+---
+
+# 20. Error Handling & Resilience
+
+## 20.1 AI Service Degradation
+
+Claude API is a critical dependency. When it's unavailable:
+
+| Feature | With AI | Without AI (degraded) | Impact |
+|---------|---------|----------------------|--------|
+| **Job search** | AI re-ranking of results | Typesense full-text search only (still works, less smart) | Minor — search still works |
+| **Resume parsing** | AI extracts structured profile in 10s | Candidate fills in form manually | Moderate — worse onboarding UX |
+| **AI matching** | Full 5-factor scoring | Skill-overlap scoring only (SQL-based, no AI) | Moderate — scores are cruder |
+| **Job description extraction** | AI parses unstructured career pages | Scraper stores raw HTML, queues for AI processing when available | Low — delayed not lost |
+| **AI interviews** | AI conducts interview | "Interviews temporarily unavailable. Try again later." | High — feature offline |
+| **Email personalization** | AI writes opening lines | Fall back to template-only personalization (merge fields, no AI copy) | Low |
+
+**Implementation:**
+```
+try:
+  result = await claude.complete(prompt)
+except AIServiceError:
+  log.warn("AI service unavailable, using fallback")
+  result = fallback_method(input)
+  queue_for_retry(original_task)  # Re-process when AI is back
+```
+
+- All AI calls have a 30-second timeout
+- Circuit breaker: if > 50% of AI calls fail in 5 minutes, switch to degraded mode for 10 minutes before retrying
+- Queue: failed AI tasks are queued and retried with exponential backoff (1min, 5min, 15min, 1hr)
+- Alert: Slack notification to #alerts when degraded mode activates
+
+## 20.2 Scraper Failure Modes
+
+| Failure | Detection | Recovery |
+|---------|-----------|----------|
+| **Site blocks us (403/429)** | HTTP status code | Back off exponentially. Rotate proxy. If persistent, disable source and alert. |
+| **Site layout changes** | AI extraction returns low-confidence results or empty fields | Flag source for review. Queue for manual scraper update. Existing data preserved. |
+| **Site is down (5xx)** | HTTP status code | Retry with backoff. Skip after 3 failures. Auto-retry next scheduled run. |
+| **Rate limited by external API** | 429 response with retry-after header | Respect retry-after. Reduce concurrency for that source. |
+| **Proxy failure** | Connection timeout | Rotate to next proxy. Mark failed proxy for health check. |
+| **Data quality drop** | AI quality score for scraped jobs drops below threshold | Alert. Pause source. Manual investigation. |
+
+## 20.3 Database & Infrastructure Failures
+
+| Component | Failure Mode | Mitigation |
+|-----------|-------------|------------|
+| **PostgreSQL** | Primary down | Neon/Supabase handle automatic failover. Read replicas available. RPO < 1 min. |
+| **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + BullMQ retry). Upstash provides managed failover. |
+| **Typesense** | Search down | Fall back to PostgreSQL full-text search (slower but functional). |
+| **S3/R2** | Storage down | Extremely rare (11 nines durability). Resume uploads queue locally and retry. |
+| **Vercel** | Frontend down | Cloudflare CDN serves cached pages. API on Railway is independent. |
+| **Railway** | API/workers down | Railway auto-restarts crashed services. Health check endpoints for monitoring. Multiple replicas for API. |
+
+## 20.4 Queue Resilience
+
+BullMQ jobs are the backbone of async processing. Failure handling:
+
+| Mechanism | Configuration |
+|-----------|--------------|
+| **Retry** | Failed jobs retry 3 times with exponential backoff (1min, 5min, 15min) |
+| **Dead letter queue** | After 3 retries, moved to DLQ for manual inspection |
+| **Idempotency** | All queue processors are idempotent. Safe to retry without side effects. |
+| **Monitoring** | Queue depth alerts: if pending jobs > 10,000, alert. If processing time > 5x normal, alert. |
+| **Priority queues** | Application processing (user-facing) > match computation > scraping > outreach emails |
+
+## 20.5 Graceful Degradation Summary
+
+```
+Full System (everything working):
+  AI search + AI matching + AI resume parsing + AI interviews
+  + Real-time scraping + Outreach + Video processing
+
+Degraded Level 1 (AI partially down):
+  Text search + SQL matching + Manual profile entry
+  + Scraping queued + Outreach with templates + Video queued
+  -> Users notice: "slightly less smart", no features fully offline
+
+Degraded Level 2 (AI fully down):
+  Text search + SQL matching + Manual profile entry
+  + Scraping paused + Outreach paused + Interviews offline
+  -> Core job search, apply, and board functionality still works
+  -> Users notice: AI features unavailable, core flow intact
+
+Degraded Level 3 (Database issues):
+  Cached pages served by CDN
+  -> Read-only mode. No new applications or signups.
+  -> Rare. Auto-recovery expected in minutes.
+```
+
+## 20.6 Monitoring & Alerting
+
+| What | Tool | Alert Threshold |
+|------|------|----------------|
+| **API errors** | Sentry | Error rate > 1% of requests |
+| **API latency** | Axiom | P95 > 500ms for reads, > 2s for writes |
+| **Queue depth** | BullMQ dashboard + custom metric | Pending jobs > 10,000 |
+| **Scraper health** | Custom dashboard | Any source error rate > 20% |
+| **AI service** | Custom health check | > 10% failure rate in 5 min window |
+| **Outreach deliverability** | Resend dashboard + custom | Bounce rate > 5% on any domain |
+| **Uptime** | Better Uptime or similar | Any service down > 2 min |
+| **Disk/memory** | Railway metrics | > 80% utilization |
+
+All critical alerts route to Slack #alerts. P1 incidents page on-call via PagerDuty/Opsgenie.
