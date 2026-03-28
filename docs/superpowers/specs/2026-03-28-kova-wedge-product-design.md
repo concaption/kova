@@ -1,6 +1,6 @@
 # Kova — Wedge Product Design Spec
 
-## Document Version: 1.4 | Date: 2026-03-28
+## Document Version: 1.5 | Date: 2026-03-28
 
 ---
 
@@ -38,6 +38,8 @@
 30. [API Error Format & Rate Limiting](#30-api-error-format--rate-limiting)
 31. [Database Migration Strategy](#31-database-migration-strategy)
 32. [Internationalization](#32-internationalization)
+33. [Employer Experience — Pipeline, Inbox & Activity](#33-employer-experience--pipeline-inbox--activity)
+34. [Candidate Experience — Tracker, Inbox & Activity](#34-candidate-experience--tracker-inbox--activity)
 
 ---
 
@@ -353,7 +355,7 @@ AI (Claude) parses unstructured career pages into structured job objects.
 
 ```
 +---------------------------------------------+
-|            SCHEDULER (Cron + BullMQ)         |
+|            SCHEDULER (Celery Beat + Redis)         |
 |  - Company discovery: daily/weekly per source |
 |  - Job scraping: every 6 hours per company    |
 |  - Stale check: weekly                        |
@@ -1231,6 +1233,55 @@ email_events (
   created_at      timestamptz
 )
 
+-- MESSAGES (employer <-> candidate communication)
+messages (
+  id              uuid PRIMARY KEY,
+  application_id  uuid REFERENCES applications,  -- always in context of an application
+  sender_type     enum(company, candidate, system),
+  sender_id       uuid,                           -- user_id of sender
+  body            text NOT NULL,
+  attachments     jsonb DEFAULT '[]',             -- [{filename, url, size}]
+  is_email        boolean DEFAULT false,          -- true if sent/received via email
+  email_message_id text,                          -- email Message-ID for threading
+  read_at         timestamptz,                    -- null if unread
+  created_at      timestamptz
+)
+
+CREATE INDEX idx_messages_application ON messages(application_id, created_at);
+CREATE INDEX idx_messages_unread ON messages(sender_type, read_at) WHERE read_at IS NULL;
+
+-- ACTIVITY LOG (per-application timeline)
+activity_log (
+  id              uuid PRIMARY KEY,
+  application_id  uuid REFERENCES applications NULL,
+  job_id          uuid REFERENCES jobs NULL,
+  company_id      uuid REFERENCES companies NULL,
+  candidate_id    uuid REFERENCES candidates NULL,
+  actor_type      enum(company_user, candidate, system, ai),
+  actor_id        uuid,
+  action          text NOT NULL,                  -- "stage_changed", "note_added", "message_sent",
+                                                  -- "resume_viewed", "match_computed", "interview_scheduled",
+                                                  -- "email_sent", "feedback_submitted"
+  metadata        jsonb DEFAULT '{}',             -- action-specific data, e.g. {from_stage, to_stage}
+  visibility      enum(company_only, candidate_only, both, internal),
+  created_at      timestamptz
+)
+
+CREATE INDEX idx_activity_application ON activity_log(application_id, created_at DESC);
+CREATE INDEX idx_activity_candidate ON activity_log(candidate_id, created_at DESC);
+CREATE INDEX idx_activity_company ON activity_log(company_id, created_at DESC);
+
+-- NOTES (internal company notes on candidates, not visible to candidate)
+notes (
+  id              uuid PRIMARY KEY,
+  application_id  uuid REFERENCES applications,
+  author_id       uuid REFERENCES users,
+  body            text NOT NULL,
+  is_pinned       boolean DEFAULT false,
+  created_at      timestamptz,
+  updated_at      timestamptz
+)
+
 -- SCRAPING
 scraping_jobs (
   id              uuid PRIMARY KEY,
@@ -1286,17 +1337,27 @@ audit_log (
 |-------|-----------|----------------|
 | **OSS Job Board** | Next.js 15, Tailwind, TypeScript | Vercel, Netlify, Railway, Docker, any Node host |
 | **Aggregated Platform** | Next.js 15, Tailwind, TypeScript | Same as board. Shared component library. |
-| **API** | Hono, TypeScript | Railway, Fly.io, AWS ECS, Docker, any Node host |
-| **Database** | PostgreSQL 16 | Self-hosted, Neon, Supabase, Railway Postgres, RDS, any Postgres host |
+| **Cloud Dashboard** | Next.js 15, Tailwind, TypeScript | Same as platform. Company workspace management. |
+| **Admin Dashboard** | Next.js 15, Tailwind, TypeScript | Internal only. Scraper/outreach/moderation management. |
+| **API** | FastAPI, Python 3.12 | Railway, Fly.io, AWS ECS, Docker, any Python host |
+| **Database** | PostgreSQL 16, SQLAlchemy + Alembic | Self-hosted, Neon, Supabase, Railway Postgres, RDS, any Postgres host |
 | **Search** | Typesense | Self-hosted, Typesense Cloud |
-| **Cache & Queue** | Redis + BullMQ | Self-hosted, Upstash, ElastiCache, Railway Redis, any Redis host |
+| **Cache** | Redis | Self-hosted, Upstash, ElastiCache, Railway Redis, any Redis host |
+| **Task Queue** | Celery + Redis (broker) | Same host as API. Workers scale independently. |
 | **Scraping** | Python, Playwright, Scrapy | Railway, Docker, any Python host |
 | **AI** | Claude API (Anthropic) | Anthropic API (required dependency) |
 | **Email** | SMTP (any provider) | Resend, SendGrid, Postmark, Amazon SES, self-hosted SMTP |
 | **Object Storage** | S3-compatible | AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces |
-| **Auth** | Better Auth | Self-contained within the app |
+| **Auth** | FastAPI auth (jose + passlib) | Self-contained within the API |
 | **Monitoring** | OpenTelemetry (standard) | Sentry, Axiom, Datadog, Grafana — any OTEL-compatible backend |
 | **CI/CD** | GitHub Actions | GitHub Actions, GitLab CI, any CI system |
+
+**Why FastAPI (not Hono/Express/Node):**
+- The heaviest backend work is AI-powered (resume parsing, matching, job extraction, interview analysis). Python is the native language for this. With FastAPI, AI logic and API live in the same process — no inter-service network hops.
+- Scrapers and AI service are already Python. Unifying the backend on Python means one runtime, one dependency stack, one team.
+- FastAPI auto-generates an OpenAPI spec from Pydantic models. This spec generates both the TypeScript and Python SDKs automatically.
+- Pydantic models do triple duty: API request/response validation, Python SDK models, and OpenAPI spec generation.
+- Clean language split: **TypeScript** for all frontend apps (Next.js), **Python** for all backend services (FastAPI + scrapers + AI + outreach).
 
 **Principle: No vendor lock-in.** Every component is either open-source or uses standard protocols (Postgres, Redis, S3, SMTP, OTEL). The only hard dependency is the Claude API for AI features — and even that degrades gracefully (Section 20).
 
@@ -1307,26 +1368,30 @@ kova/
 +-- apps/
 |   +-- web/                  # Aggregated platform + candidate portal (Next.js)
 |   +-- board/                # Open-source job board (Next.js) <- OSS repo
-|   +-- cloud/                # Cloud dashboard for companies (Next.js) — workspace mgmt, license keys, analytics
-|   +-- admin/                # Internal admin dashboard (Next.js) — scraper mgmt, outreach, moderation
-|   +-- api/                  # REST API (Hono)
-|   +-- scraper/              # Scraping engine (Python)
-|   +-- outreach/             # Email outreach service (Node)
-|   +-- ai/                   # AI processing service (Python)
+|   +-- cloud/                # Cloud dashboard for companies (Next.js)
+|   +-- admin/                # Internal admin dashboard (Next.js)
+|   +-- api/                  # REST API (FastAPI, Python)
+|   +-- scraper/              # Scraping engine (Python, Scrapy + Playwright)
+|   +-- workers/              # Celery workers — matching, email, AI processing (Python)
+|   +-- outreach/             # Email outreach service (Python)
 |
 +-- packages/
-|   +-- sdk-typescript/       # @kova/sdk
-|   +-- sdk-python/           # kova (PyPI)
-|   +-- cli/                  # @kova/cli
-|   +-- db/                   # Drizzle schema, migrations
+|   +-- sdk-typescript/       # @kova/sdk (auto-generated from OpenAPI)
+|   +-- sdk-python/           # kova (PyPI, Pydantic models from FastAPI)
+|   +-- cli/                  # @kova/cli (TypeScript)
 |   +-- ui/                   # Shared UI components (React)
 |   +-- email/                # Email templates (React Email)
 |   +-- config/               # Shared TypeScript/ESLint config
-|   +-- types/                # Shared types (generated from OpenAPI)
+|   +-- types/                # Shared TS types (generated from OpenAPI)
+|
++-- pypackages/
+|   +-- kova-core/            # Shared Python models, utils, AI helpers
+|   +-- kova-db/              # SQLAlchemy models, Alembic migrations
 |
 +-- docs/                     # Documentation site
 +-- docker-compose.yml        # Local dev: Postgres, Redis, Typesense
-+-- turbo.json                # Turborepo config
++-- turbo.json                # Turborepo config (TypeScript apps)
++-- pyproject.toml            # Python workspace config (uv/poetry)
 +-- package.json
 ```
 
@@ -1353,7 +1418,7 @@ kova/
              +-------------+       +------+------+
              +-------------+               |
                                     +------v------+
-                                    |   BullMQ    |
+                                    |   Celery    |
                                     |   Workers   |
                                     | - Scraper   |
                                     | - AI jobs   |
@@ -1772,7 +1837,7 @@ At scale (100k candidates, 10k jobs):
 
 ```
 Event occurs (e.g., application.created)
-  -> Event emitted to BullMQ notification queue
+  -> Event emitted to Celery task queue
   -> Notification worker picks up event
   -> Looks up user's notification_preferences for this event_type
   -> For each enabled channel:
@@ -2016,7 +2081,7 @@ Candidate records video in browser
 
 ```
 Video uploaded to S3/R2
-  -> BullMQ job enqueued: "process_interview_video"
+  -> Celery task enqueued: "process_interview_video"
   -> Worker picks up:
      1. Transcode to MP4 (H.264) if needed (for browser compatibility)
      2. Generate thumbnail (first frame)
@@ -2101,7 +2166,7 @@ except AIServiceError:
 | Component | Failure Mode | Mitigation |
 |-----------|-------------|------------|
 | **PostgreSQL** | Primary down | Use managed Postgres with automatic failover, or self-hosted with streaming replication. Read replicas available. RPO < 1 min. |
-| **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + BullMQ retry). Managed Redis providers handle failover automatically. |
+| **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + Celery retry). Managed Redis providers handle failover automatically. |
 | **Typesense** | Search down | Fall back to PostgreSQL full-text search (slower but functional). |
 | **S3/R2** | Storage down | Extremely rare (11 nines durability). Resume uploads queue locally and retry. |
 | **Vercel** | Frontend down | Cloudflare CDN serves cached pages. API on Railway is independent. |
@@ -2109,7 +2174,7 @@ except AIServiceError:
 
 ## 20.4 Queue Resilience
 
-BullMQ jobs are the backbone of async processing. Failure handling:
+Celery tasks are the backbone of async processing. Failure handling:
 
 | Mechanism | Configuration |
 |-----------|--------------|
@@ -2149,7 +2214,7 @@ Degraded Level 3 (Database issues):
 |------|------|----------------|
 | **API errors** | Sentry | Error rate > 1% of requests |
 | **API latency** | Axiom | P95 > 500ms for reads, > 2s for writes |
-| **Queue depth** | BullMQ dashboard + custom metric | Pending jobs > 10,000 |
+| **Queue depth** | Celery Flower dashboard + custom metric | Pending tasks > 10,000 |
 | **Scraper health** | Custom dashboard | Any source error rate > 20% |
 | **AI service** | Custom health check | > 10% failure rate in 5 min window |
 | **Outreach deliverability** | Email provider dashboard + custom | Bounce rate > 5% on any domain |
@@ -2353,7 +2418,7 @@ The board needs persistent storage for jobs, applications, team members, and set
 
 **Why Postgres (not SQLite, not MongoDB, not anything else):**
 - **Concurrent writes**: Multiple candidates applying simultaneously need proper write concurrency. SQLite's single-writer lock queues all writes — breaks at 50+ concurrent users.
-- **Same engine everywhere**: Board and cloud both use Postgres. Same Drizzle ORM schema. Same migration tooling. Same query patterns. Zero cognitive overhead.
+- **Same engine everywhere**: Board and cloud both use Postgres. Same SQLAlchemy models. Same Alembic migrations. Same query patterns. Zero cognitive overhead.
 - **Serverless compatible**: Postgres works on serverless via connection pooling (PgBouncer, or managed pooling from hosts like Neon/Supabase). Not an issue for traditional hosts.
 - **Scale headroom**: Handles millions of rows and hundreds of concurrent connections effortlessly. No ceiling for any realistic board size.
 - **No vendor lock**: It's just Postgres. Host it anywhere — your own server, Docker, any cloud provider's managed Postgres, or any serverless Postgres service.
@@ -2646,11 +2711,11 @@ All key screens are already designed mobile-first (Section 8). Specific mobile c
 
 | Layer | Tool | What | Coverage Target |
 |-------|------|------|----------------|
-| **Unit (TypeScript)** | Vitest | Business logic, utilities, validation, matching algorithm, data transformations | 80%+ |
-| **Unit (Python)** | pytest | Scraper parsers, AI prompt builders, data extraction logic | 80%+ |
-| **Integration (API)** | Vitest + supertest | Every API endpoint against a real Postgres instance. Auth, RBAC, pagination, error cases. | 100% of endpoints |
-| **Integration (Sync)** | Vitest | Board-to-cloud sync protocol. Conflict resolution. Offline recovery. | All sync scenarios |
-| **Integration (Queue)** | Vitest + BullMQ | Job processing: scraping, matching, email, AI. Retry logic. Dead letter queue. | All job types |
+| **Unit (TypeScript)** | Vitest | Frontend components, UI logic, SDK client, CLI commands | 80%+ |
+| **Unit (Python)** | pytest | API route handlers, matching algorithm, scraper parsers, AI prompt builders, data extraction, Pydantic models | 80%+ |
+| **Integration (API)** | pytest + httpx (TestClient) | Every API endpoint against a real Postgres instance. Auth, RBAC, pagination, error cases. | 100% of endpoints |
+| **Integration (Sync)** | pytest | Board-to-cloud sync protocol. Conflict resolution. Offline recovery. | All sync scenarios |
+| **Integration (Queue)** | pytest + Celery test utils | Task processing: scraping, matching, email, AI. Retry logic. Dead letter queue. | All task types |
 | **E2E (Web)** | Playwright | Critical flows: candidate search + apply, company deploy board + post job, admin moderate job. | Top 10 user flows |
 | **E2E (CLI)** | Shell scripts + assertions | `kova jobs list`, `kova board init`, `kova login` — happy paths. | Core commands |
 | **Visual regression** | Playwright screenshots | Key screens don't change unexpectedly. | Key pages |
@@ -2709,20 +2774,28 @@ Optional:
 git clone https://github.com/kova-sh/kova.git
 cd kova
 
-# Install dependencies
+# Install TypeScript dependencies
 pnpm install
+
+# Install Python dependencies
+uv sync  # or: pip install -e ".[dev]"
 
 # Start infrastructure (Postgres, Redis, Typesense)
 docker-compose up -d
 
 # Run database migrations
-pnpm db:migrate
+uv run alembic upgrade head
 
 # Seed with sample data (optional)
-pnpm db:seed
+uv run python scripts/seed.py
 
 # Start all apps in dev mode
-pnpm dev
+pnpm dev          # Starts all Next.js apps
+uv run uvicorn apps.api.main:app --reload --port 4000  # Start API
+uv run celery -A apps.workers.main worker --loglevel=info  # Start workers
+
+# Or use the convenience script:
+./dev.sh          # Starts everything (infra + frontend + API + workers)
 ```
 
 This starts:
@@ -2730,7 +2803,7 @@ This starts:
 - `localhost:3001` — OSS job board (apps/board)
 - `localhost:3002` — Cloud dashboard (apps/cloud)
 - `localhost:3003` — Admin dashboard (apps/admin)
-- `localhost:4000` — API (apps/api)
+- `localhost:4000` — FastAPI API (apps/api) + Swagger docs at `/docs`
 - `localhost:5432` — PostgreSQL
 - `localhost:6379` — Redis
 - `localhost:8108` — Typesense
@@ -2802,18 +2875,24 @@ volumes:
 
 | Task | Command |
 |------|---------|
-| Run all apps | `pnpm dev` |
-| Run just the API | `pnpm --filter api dev` |
-| Run just the board | `pnpm --filter board dev` |
-| Run tests | `pnpm test` |
-| Run tests for one package | `pnpm --filter api test` |
-| Run linting | `pnpm lint` |
-| Run type check | `pnpm typecheck` |
-| Create a migration | `pnpm db:generate` |
-| Apply migrations | `pnpm db:migrate` |
-| Open DB studio | `pnpm db:studio` (Drizzle Studio) |
-| Reset database | `pnpm db:reset` (drop + migrate + seed) |
-| Build all | `pnpm build` |
+| Start everything | `./dev.sh` |
+| Start frontend apps only | `pnpm dev` |
+| Start API only | `uv run uvicorn apps.api.main:app --reload` |
+| Start workers only | `uv run celery -A apps.workers.main worker` |
+| Run all tests | `pnpm test && uv run pytest` |
+| Run TS tests | `pnpm test` |
+| Run Python tests | `uv run pytest` |
+| Run just board tests | `pnpm --filter board test` |
+| Run just API tests | `uv run pytest apps/api/tests/` |
+| Lint (TS) | `pnpm lint` |
+| Lint (Python) | `uv run ruff check .` |
+| Type check (TS) | `pnpm typecheck` |
+| Type check (Python) | `uv run mypy apps/api/` |
+| Create migration | `uv run alembic revision --autogenerate -m "description"` |
+| Apply migrations | `uv run alembic upgrade head` |
+| Reset database | `uv run python scripts/reset_db.py` |
+| Generate SDKs from OpenAPI | `pnpm generate:sdk` (reads from `localhost:4000/openapi.json`) |
+| Build all frontend | `pnpm build` |
 
 ---
 
@@ -2892,16 +2971,16 @@ X-RateLimit-Reset: 1711648800
 
 ## 31.1 Tool
 
-**Drizzle ORM** with Drizzle Kit for migrations. Used across both the cloud platform and the OSS board (same schema package).
+**SQLAlchemy** for ORM + **Alembic** for migrations. Used across both the cloud platform and the OSS board (shared model package in `pypackages/kova-db/`).
 
 ## 31.2 Workflow
 
 ```
-Developer changes schema in packages/db/schema/
-  -> Run: pnpm db:generate
-  -> Drizzle Kit generates SQL migration file in packages/db/migrations/
-  -> Developer reviews the generated SQL
-  -> Commit migration file with the schema change
+Developer changes models in pypackages/kova-db/models/
+  -> Run: uv run alembic revision --autogenerate -m "add messages table"
+  -> Alembic generates migration file in pypackages/kova-db/migrations/versions/
+  -> Developer reviews the generated migration
+  -> Commit migration file with the model change
   -> CI runs migrations against test DB to verify
   -> On deploy: migrations run automatically before app starts
 ```
@@ -2912,19 +2991,19 @@ Developer changes schema in packages/db/schema/
 |------|-----|
 | **Migrations are forward-only** | No down migrations. If something goes wrong, write a new migration to fix it. Simpler, safer. |
 | **Every migration must be backward-compatible** | The old version of the app must still work after the migration runs. This enables zero-downtime deploys. |
-| **No data-destructive operations without review** | Dropping columns/tables requires explicit approval. Drizzle Kit flags these. |
+| **No data-destructive operations without review** | Dropping columns/tables requires explicit approval. Alembic autogenerate flags these. |
 | **Migrations run in a transaction** | Each migration is atomic. If it fails, nothing changes. |
-| **Separate schema for board and cloud** | Shared base schema in `packages/db/schema/`. Board-specific tables in `board/` sub-schema. Cloud-specific in `cloud/`. Migrations are scoped. |
+| **Shared model package** | Core models in `pypackages/kova-db/`. Board-specific models tagged. Cloud-specific models tagged. Alembic can scope migrations. |
 
 ## 31.4 OSS Board Migrations
 
 The OSS board runs migrations automatically on startup:
 ```
 Board boots up
-  -> Checks migration status (drizzle_migrations table)
+  -> FastAPI lifespan event calls alembic.upgrade("head")
   -> If pending migrations: apply them
   -> If fresh database: run all migrations from scratch
-  -> App starts
+  -> App starts serving requests
 ```
 
 This means board updates (new versions) can include schema changes. The board handles them automatically — no manual migration step for the deployer.
@@ -2961,3 +3040,327 @@ This means board updates (new versions) can include schema changes. The board ha
 | Search placeholder text and filters | Scraped data |
 | Notification text | Salary amounts (always in original currency) |
 | Legal text (privacy policy, terms) | Log messages |
+
+---
+
+# 33. Employer Experience — Pipeline, Inbox & Activity
+
+The employer side needs to go beyond "ATS Lite" into a real hiring workspace. This is what makes companies stay on Kova instead of switching to Greenhouse/Lever.
+
+## 33.1 Hiring Pipeline (Kanban Board)
+
+The core screen for any hiring manager or recruiter on the company side.
+
+```
++------------------------------------------------------------------------+
+| KOVA BOARD  /  Senior Backend Engineer  /  Pipeline     [+ Add Stage]  |
+|                                                                         |
+| APPLIED (12)    SCREENING (5)   INTERVIEW (3)   OFFER (1)   HIRED (0) |
+| +-----------+   +-----------+   +-----------+   +-----------+          |
+| | Sarah C.  |   | Alex M.   |   | Priya K.  |   | James L.  |          |
+| | 96% match |   | 91% match |   | 88% match |   | 94% match |          |
+| | 2h ago    |   | 1d ago    |   | 3d ago    |   | 5d ago    |          |
+| +-----------+   +-----------+   +-----------+   +-----------+          |
+| | David R.  |   | Chen W.   |   | Maria S.  |                         |
+| | 93% match |   | 89% match |   | 85% match |                         |
+| | 3h ago    |   | 2d ago    |   | 4d ago    |                         |
+| +-----------+   +-----------+   +-----------+                          |
+| | ...+10    |   | ...+3     |   |           |                          |
++------------------------------------------------------------------------+
+```
+
+**Features:**
+
+| Feature | Description |
+|---------|-------------|
+| **Drag-and-drop** | Drag candidate cards between stages. Triggers stage change + activity log + candidate notification. |
+| **Custom stages** | Companies can add/remove/rename/reorder stages per job or globally. Default: Applied → Screening → Interview → Offer → Hired/Rejected. |
+| **Candidate cards** | Show: name, match score, headline, time in stage, unread messages indicator. Click to expand full profile. |
+| **Bulk actions** | Select multiple candidates → bulk advance, bulk reject, bulk email. |
+| **Filters** | Filter pipeline by: match score range, time in stage, source (direct/platform/referral), skills, has unread messages. |
+| **Sort** | Sort within each column by: match score, newest first, time in stage. |
+| **Rejected column** | Hidden by default. Toggle to show. Rejected candidates can be un-rejected (moved back). |
+| **Pipeline per job** | Each job has its own pipeline. Switch between jobs via dropdown. |
+| **Pipeline overview** | All-jobs view showing aggregate: total candidates per stage across all open roles. |
+
+## 33.2 Candidate Detail View
+
+Clicking a candidate card opens a full detail panel (side drawer or full page).
+
+```
++------------------------------------------------------------------------+
+| <- Back to Pipeline                               [Advance] [Reject]   |
+|                                                                         |
+| SARAH CHEN                                         Match: 96%          |
+| Senior Backend Engineer | 8 years | Go, Python     [View Resume]      |
+|                                                                         |
+| TABS: [Profile] [Messages] [Activity] [Notes] [Scorecard] [Interview] |
+|                                                                         |
+| ┌── PROFILE TAB ──────────────────────────────────────────────────┐    |
+| | Experience                                                       |    |
+| | • Staff Engineer @ Stripe (2022–present)                         |    |
+| | • Senior Engineer @ Datadog (2019–2022)                          |    |
+| | • Backend Engineer @ Plaid (2017–2019)                           |    |
+| |                                                                  |    |
+| | Skills: Go (5/5), Python (4/5), PostgreSQL (5/5), Kafka (4/5)   |    |
+| |                                                                  |    |
+| | Match Breakdown                                                  |    |
+| | Skills: 95% | Experience: 98% | Seniority: 100%                 |    |
+| | Logistics: 90% | Salary: 92%                                    |    |
+| └──────────────────────────────────────────────────────────────────┘    |
++------------------------------------------------------------------------+
+```
+
+**Tabs:**
+
+| Tab | Content |
+|-----|---------|
+| **Profile** | Full candidate profile: experience, education, skills, match breakdown, resume download, LinkedIn link. |
+| **Messages** | Threaded conversation with the candidate. Send messages (delivered via email + in-app). See read receipts. |
+| **Activity** | Full timeline: when they applied, who viewed their profile, stage changes, messages sent, emails opened, interview scheduled, notes added. |
+| **Notes** | Internal team notes (not visible to candidate). Pin important notes. Tag team members. |
+| **Scorecard** | If interviews were conducted: structured scorecard with ratings per competency. AI pre-screen report if available. |
+| **Interview** | Interview status: pending, completed, expired. View video responses. Read AI analysis. Schedule next round. |
+
+## 33.3 Employer Inbox
+
+A unified messaging hub for all candidate communication.
+
+```
++------------------------------------------------------------------------+
+| KOVA BOARD  /  Inbox                          [Compose] [Filter: All]  |
+|                                                                         |
+| +-------------------------------------------------------------------+ |
+| | Sarah Chen — Senior BE         "Thanks for the update! I'm..."    | |
+| | [unread] · 2h ago · 96% match                                     | |
+| +-------------------------------------------------------------------+ |
+| | Alex Martinez — Senior BE      "When would be a good time for..." | |
+| | · 1d ago · 91% match                                              | |
+| +-------------------------------------------------------------------+ |
+| | Priya Kumar — Platform Eng     "I have a few questions about..."  | |
+| | [unread] · 3d ago · 88% match                                     | |
+| +-------------------------------------------------------------------+ |
+|                                                                         |
+| FILTERS: [All] [Unread (2)] [By Job ▼] [By Stage ▼]                   |
++------------------------------------------------------------------------+
+```
+
+**Features:**
+
+| Feature | Description |
+|---------|-------------|
+| **Threaded conversations** | Each application has a message thread. All messages between company and candidate in one place. |
+| **Compose** | Write messages to candidates. Rich text. Attach files. |
+| **Email bridge** | Messages sent from Kova are delivered to the candidate's email. Candidate replies via email flow back into Kova's inbox. Uses `reply+{thread_id}@mail.kova.sh` for inbound routing. |
+| **Templates** | Save and reuse message templates: "Interview scheduling", "Rejection (kind)", "Offer follow-up", etc. Merge fields: `{candidate_name}`, `{job_title}`, `{company_name}`. |
+| **Bulk messaging** | Select multiple candidates → send same template to all (personalized per candidate). |
+| **Read receipts** | See when the candidate opened the message (if via email: tracking pixel; if in-app: read_at timestamp). |
+| **Unread count** | Badge on inbox icon showing total unread messages. Also shown on candidate cards in pipeline. |
+| **Filters** | Filter by: unread, job, stage, date range. |
+| **Search** | Full-text search across all message content. |
+
+## 33.4 Employer Activity Feed
+
+A real-time feed of everything happening across all hiring for this company.
+
+```
++------------------------------------------------------------------------+
+| KOVA BOARD  /  Activity                              [Filter: All]     |
+|                                                                         |
+| TODAY                                                                   |
+| • Sarah Chen applied for Senior BE (96% match)              2h ago    |
+| • AI screening complete for Alex Martinez — Recommended     3h ago    |
+| • You moved Priya Kumar to Interview stage                  5h ago    |
+| • James Liu accepted the offer for Platform Engineer!       6h ago    |
+|                                                                         |
+| YESTERDAY                                                              |
+| • 4 new candidates applied for Senior Backend Engineer                 |
+| • Chen Wang completed async video interview                           |
+| • Your Senior BE posting hit 1,000 views                              |
+| • AI detected 3 strong matches for your Frontend role                 |
++------------------------------------------------------------------------+
+```
+
+**Events tracked:**
+
+| Event | Visibility |
+|-------|-----------|
+| Candidate applied | Company |
+| Candidate moved to new stage | Company |
+| Message sent/received | Company |
+| AI screening completed | Company |
+| AI match found (high score) | Company |
+| Interview completed | Company |
+| Offer accepted/declined | Company |
+| Note added by team member | Company (internal) |
+| Job posted/archived | Company |
+| Job milestone (100 views, 500 views, etc.) | Company |
+| Team member joined/left | Company |
+
+## 33.5 Employer Email Integration
+
+Companies can send emails directly from Kova. All email is tracked in the activity timeline.
+
+| Feature | Description |
+|---------|-------------|
+| **Send from Kova** | Compose and send emails to candidates from within the platform. Delivered via SMTP. |
+| **Email threading** | Replies from candidates are routed back into the message thread via inbound email parsing (`reply+{id}@mail.kova.sh`). |
+| **Email templates** | Pre-built templates for common scenarios: rejection, advancement, interview scheduling, offer. Customizable per company. |
+| **Sender identity** | Emails sent as `{user_name} via Kova <noreply@kova.sh>` by default. Companies can configure custom sending domain for white-label emails. |
+| **Email tracking** | Open tracking (optional, configurable). Click tracking on links. Data feeds into activity timeline. |
+| **Auto-emails** | Configurable auto-emails on stage changes: "When candidate moves to Rejected → send rejection template after 24h delay." |
+
+---
+
+# 34. Candidate Experience — Tracker, Inbox & Activity
+
+Candidates need to feel in control of their job search. Kova should be the best job-tracking tool they've ever used.
+
+## 34.1 Application Tracker (Kanban)
+
+The candidate's view of all their applications across companies.
+
+```
++------------------------------------------------------------------------+
+| KOVA  /  My Applications                                [+ Apply]      |
+|                                                                         |
+| APPLIED (5)     IN REVIEW (2)   INTERVIEW (1)   OFFER (1)             |
+| +-----------+   +-----------+   +-----------+   +-----------+          |
+| | Acme Inc  |   | Foo Corp  |   | Bar Labs  |   | Qux Inc   |          |
+| | Sr. BE    |   | Platform  |   | Staff Eng |   | Lead Eng  |          |
+| | 3d ago    |   | 1w ago    |   | 2w ago    |   | 3d ago    |          |
+| | 96% match |   | 91% match |   | 88% match |   | 94% match |          |
+| +-----------+   +-----------+   +-----------+   +-----------+          |
+| | Baz Ltd   |   | Waldo Co  |                                         |
+| | Frontend  |   | Fullstack |                                         |
+| | 5d ago    |   | 1w ago    |                                         |
+| +-----------+   +-----------+                                          |
+| ...                                                                     |
+|                                                                         |
+| REJECTED (2) — collapsed, click to expand                              |
++------------------------------------------------------------------------+
+```
+
+**Features:**
+
+| Feature | Description |
+|---------|-------------|
+| **Auto-populated** | Applications submitted through Kova automatically appear on the tracker. No manual entry. |
+| **Manual add** | Candidates can manually add applications made outside Kova (e.g., applied directly on company website). Track everything in one place. |
+| **Real-time updates** | When a company moves the candidate to a new stage, the card moves automatically on the tracker. Push notification sent. |
+| **Stage colors** | Visual color coding: blue (applied), yellow (in review), purple (interview), green (offer), gray (rejected). |
+| **Time tracking** | Shows how long the candidate has been in each stage. Highlights stale applications (> 2 weeks with no movement). |
+| **Notes** | Personal notes on each application (not visible to company). "Interviewer seemed enthusiastic", "Salary might be low". |
+| **Archive** | Archive old/rejected applications. Clean up the board. Archived apps still visible via filter. |
+
+## 34.2 Candidate Inbox
+
+Messages from companies and system notifications in one place.
+
+```
++------------------------------------------------------------------------+
+| KOVA  /  Inbox                                   [Filter: All]         |
+|                                                                         |
+| +-------------------------------------------------------------------+ |
+| | Bar Labs — Staff Engineer       "We'd love to schedule a..."      | |
+| | [unread] · 2h ago                                                  | |
+| +-------------------------------------------------------------------+ |
+| | Acme Inc — Senior BE            "Thank you for applying..."       | |
+| | · 3d ago                                                           | |
+| +-------------------------------------------------------------------+ |
+| | Kova (System)                   "3 new matches this week"         | |
+| | · 5d ago                                                           | |
+| +-------------------------------------------------------------------+ |
+|                                                                         |
+| FILTERS: [All] [Unread (1)] [Companies] [System]                      |
++------------------------------------------------------------------------+
+```
+
+**Features:**
+
+| Feature | Description |
+|---------|-------------|
+| **Company messages** | Messages from hiring managers/recruiters at companies they applied to. |
+| **Reply directly** | Reply to company messages from within Kova. Delivered via email to the company. |
+| **System messages** | Match notifications, application updates, interview invitations, weekly digest summaries. |
+| **Email integration** | Candidates receive messages in their email too. Replies flow back into Kova. |
+| **Unread badge** | Unread count in the nav bar. Highlighted threads in the inbox. |
+| **Search** | Full-text search across all messages. |
+
+## 34.3 Candidate Activity Feed
+
+A personal timeline of everything that's happened in their job search.
+
+```
++------------------------------------------------------------------------+
+| KOVA  /  Activity                                                      |
+|                                                                         |
+| TODAY                                                                   |
+| • Bar Labs moved you to Interview stage for Staff Engineer   2h ago   |
+| • New message from Bar Labs: "We'd love to schedule a..."   2h ago   |
+| • 3 new job matches added to your feed                       6h ago   |
+|                                                                         |
+| THIS WEEK                                                              |
+| • Acme Inc viewed your application for Senior BE             3d ago   |
+| • You applied to Senior Backend Engineer at Acme Inc         3d ago   |
+| • AI match: 96% for Senior BE at Acme Inc                   4d ago   |
+| • You updated your profile (added Go, PostgreSQL)            5d ago   |
+| • Weekly digest: 8 new matches, 2 applications viewed        7d ago   |
++------------------------------------------------------------------------+
+```
+
+**Events visible to candidate:**
+
+| Event | Shown? | Notes |
+|-------|--------|-------|
+| Candidate applied | Yes | |
+| Company viewed application | Yes | Shows "Acme viewed your application" — no specific person name |
+| Candidate moved to new stage | Yes | Except: movement to "Rejected" is delayed 24h and shown gently |
+| Message received | Yes | |
+| New match found | Yes | Only for scores > 70 |
+| Interview scheduled/completed | Yes | |
+| Offer extended | Yes | |
+| Profile updated | Yes | |
+| Resume viewed by company | No | Too granular, could feel surveillance-like |
+| Internal company notes | No | Never visible to candidate |
+| Company team discussed candidate | No | Never visible |
+
+## 34.4 Candidate Profile & Resume Management
+
+The candidate can manage their profile, resume, and preferences all in one place.
+
+| Feature | Description |
+|---------|-------------|
+| **Profile editor** | Edit all profile fields: headline, experience, education, skills, preferences. Changes trigger re-matching. |
+| **Resume manager** | Upload multiple resume versions. Set a default. Use different resumes for different applications. |
+| **Preference controls** | Job type, seniority, salary range, locations, remote preference, company stages, industries. Directly controls which matches appear. |
+| **Profile visibility** | Toggle: "Show my profile to companies" — when off, candidates can still apply but won't appear in match lists. |
+| **Profile completeness** | Progress bar: "Your profile is 85% complete. Add education to improve matches." Gamified nudges. |
+| **Skill endorsements** | Future: verified skills via assessments or certifications. Verified skills get a badge and boost match scores. |
+
+## 34.5 Shared Interaction Model
+
+The messaging and activity systems are **two-sided** — the same data, different views.
+
+```
+Company sends message to candidate
+  -> Stored in messages table (application_id, sender_type=company)
+  -> Activity log entry: "Message sent to Sarah Chen" (company view)
+  -> Activity log entry: "New message from Acme Inc" (candidate view)
+  -> Notification: push + email to candidate
+  -> Candidate sees it in their inbox
+  -> Candidate replies -> same flow in reverse
+
+Company moves candidate to Interview stage
+  -> Application stage updated
+  -> Activity log: "Sarah Chen moved to Interview" (company view)
+  -> Activity log: "Acme moved you to Interview" (candidate view)
+  -> Notification to candidate: "Update on your application at Acme"
+  -> Candidate's tracker board auto-updates
+```
+
+The `activity_log.visibility` field controls what each side sees:
+- `company_only`: Internal actions (notes, team discussions)
+- `candidate_only`: Personal actions (profile updates, manual app tracking)
+- `both`: Shared events (stage changes, messages)
+- `internal`: Platform admin only (moderation, system events)
