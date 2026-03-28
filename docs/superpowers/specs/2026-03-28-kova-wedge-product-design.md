@@ -1,6 +1,6 @@
 # Kova — Wedge Product Design Spec
 
-## Document Version: 1.2 | Date: 2026-03-28
+## Document Version: 1.3 | Date: 2026-03-28
 
 ---
 
@@ -77,7 +77,7 @@ FREE: Kova job board + aggregated platform + AI matching
 ```
 Scrapers find companies → Outreach emails founders → They deploy OSS job board
          |                                                    |
-  Jobs populate aggregator  <---- API key connects them ------+
+  Jobs populate aggregator  <---- License key connects them ------+
          |
   Candidates search & apply
          |
@@ -96,7 +96,7 @@ Both sides grow simultaneously. Scrapers bootstrap supply before companies opt i
 
 | # | System | Role | Users |
 |---|--------|------|-------|
-| 1 | **Open-Source Job Board** | Company-side entry point. One-click deploy. Connects to platform via API key. | Companies/Startups |
+| 1 | **Open-Source Job Board** | Company-side entry point. One-click deploy. Connects to platform via license key. | Companies/Startups |
 | 2 | **Aggregated Job Platform** | Candidate-side entry point. Search all jobs across all boards + scraped sources. | Job seekers |
 | 3 | **Scraping & Discovery Engine** | Supply-side growth engine. Finds companies, founders, jobs automatically. | Internal (automated) |
 | 4 | **Outreach Automation** | Converts discovered companies into job board deployers. Email sequences to founders. | Internal (automated) |
@@ -113,7 +113,7 @@ Both sides grow simultaneously. Scrapers bootstrap supply before companies opt i
 |  |  Discovery   |   |  Automation  |   |  deploys OSS job board    | |
 |  |  Engine      |   |  (emails)    |   +-------------+-------------+ |
 |  +------+-------+   +--------------+               |                 |
-|         | scraped jobs                    API key connects            |
+|         | scraped jobs                    License key connects            |
 |         v                                          v                 |
 |  +--------------------------------------------------------------+   |
 |  |              UNIFIED JOBS DATABASE                            |   |
@@ -133,7 +133,7 @@ Both sides grow simultaneously. Scrapers bootstrap supply before companies opt i
 |                                                                      |
 |  +--------------------------------------------------------------+   |
 |  |           ADMIN DASHBOARD (Our Cloud)                         |   |
-|  |   API key management, analytics, company management,          |   |
+|  |   License key management, analytics, company management,       |   |
 |  |   outreach campaigns, scraper config, job moderation          |   |
 |  +--------------------------------------------------------------+   |
 +---------------------------------------------------------------------+
@@ -142,7 +142,7 @@ Both sides grow simultaneously. Scrapers bootstrap supply before companies opt i
 |              OPEN-SOURCE JOB BOARD (Deployed by companies)           |
 |                                                                      |
 |  Self-hosted | One-click deploy (Vercel/Railway/Docker)              |
-|  Connects to Kova Cloud via API key                                  |
+|  Connects to Kova Cloud via license key                                  |
 |  Jobs sync bidirectionally: local board <-> aggregated platform      |
 |  Theming, custom domain, company branding                            |
 +---------------------------------------------------------------------+
@@ -176,7 +176,7 @@ The company-side hero product. A beautiful, self-hosted careers page + job board
 | Feature | Description |
 |---------|-------------|
 | **One-Click Deploy** | Deploy to Vercel, Railway, Netlify, or Docker. `npx create-kova-board` or "Deploy to Vercel" button on GitHub README. |
-| **API Key Connection** | Sign up on Kova cloud -> get API key -> paste into env var. Jobs sync to aggregated platform. |
+| **License Key Connection** | Sign up on Kova cloud -> get license key -> paste into env var. Jobs sync to aggregated platform. |
 | **Theming Engine** | Company logo, colors, fonts, custom CSS. Pre-built themes (minimal, bold, corporate, startup). |
 | **Custom Domain** | Point `careers.theircompany.com` at the deployment. SSL auto-configured. |
 | **Job Management** | Create/edit/archive jobs. Rich text descriptions. Salary range. Department, location, remote/hybrid/onsite tags. |
@@ -192,18 +192,18 @@ The company-side hero product. A beautiful, self-hosted careers page + job board
 
 ```
 Company signs up on cloud.kova.sh
-  -> Gets API key (e.g., kova_live_sk_abc123...)
-  -> Pastes into job board env: KOVA_API_KEY=kova_live_sk_abc123
-  -> On boot, job board registers with cloud:
-      POST cloud.kova.sh/api/v1/boards/register
-      { api_key, board_url, company_name, company_logo }
-  -> Cloud validates key, creates board record
+  -> Creates workspace -> Gets license key (e.g., KOVA-A1B2C-D3E4F-G5H6I-J7K8L)
+  -> Pastes into job board env: KOVA_LICENSE_KEY=KOVA-A1B2C-D3E4F-G5H6I-J7K8L
+  -> On boot, job board validates with cloud:
+      POST cloud.kova.sh/api/v1/licenses/validate
+      { license_key, board_url, company_name, company_logo }
+  -> Cloud validates key, creates board record, links to workspace
   -> Bidirectional sync begins:
       - New jobs on their board -> pushed to aggregated platform
       - Candidate applications from aggregated platform -> pushed back to their board
 ```
 
-The API key gives us read access to their jobs and write access to send them candidates. The company retains full control. They can revoke the key anytime. The board works fully offline/disconnected too — the key only enables the network effect.
+The license key activates the board's connection to the Kova ecosystem. The company retains full control. They can revoke the key anytime from the cloud dashboard. The board works fully offline/disconnected too — the license key only enables the network effect (distribution, AI matching, platform applications).
 
 ## 3.3 Data Flow
 
@@ -222,7 +222,7 @@ The candidate-side hero. A fast, AI-powered job search engine aggregating jobs f
 
 ## 4.1 Three Job Sources
 
-1. **Connected job boards** — companies using the OSS board with API key (verified, real-time)
+1. **Connected job boards** — companies using the OSS board with license key (verified, real-time)
 2. **Scraped jobs** — from LinkedIn, company sites, startup job pages (may go stale)
 3. **Manually curated** — our team adds high-signal companies early on to bootstrap
 
@@ -403,7 +403,7 @@ Company discovered by scraper
   -> Enters outreach sequence
   -> Opens email -> Clicks link -> Visits Kova
   -> Deploys open-source board
-  -> Connects API key
+  -> Connects license key
   -> Jobs flow into aggregated platform
   -> Sees candidates applying
   -> Converted.
@@ -616,7 +616,7 @@ Land on kova.sh (no signup) -> Search -> Results in < 200ms
 **Startup Founder:**
 ```
 Get outreach email -> Click "Deploy" -> GitHub repo -> "Deploy to Vercel"
--> Set API key -> Board is live -> Jobs auto-populate from scraped data
+-> Set license key -> Board is live -> Jobs auto-populate from scraped data
 -> Candidates start appearing -> Weekly: "14 applied, top match: 95%"
 -> Review in simple ATS -> Never think about it again.
 ```
@@ -889,12 +889,16 @@ app.post('/hooks/kova', (req, res) => {
 ## 10.1 Entity Relationship
 
 ```
-Company ------< Job ------< Application >------ Candidate
-   |              |              |                   |
-   +-- Board      +-- Match -----+                   |
-   +-- Founder    +-- Interview                      |
-   +-- Outreach   +-- JobAnalytics          CandidateSkill
-       Sequence
+User ---< CompanyMembership >--- Company (Workspace) ------< Job ------< Application >------ Candidate --- User
+                                    |              |              |                   |
+                                    +-- Board      +-- Match -----+                   |
+                                    +-- Founder    +-- Interview                      |
+                                    +-- LicenseKey +-- JobAnalytics         CandidateSkill
+                                    +-- Outreach                            CandidateEducation
+                                        Sequence
+
+A single User can belong to multiple Companies (workspaces) via CompanyMembership.
+A Candidate links to a User for auth. A Company is a workspace in the cloud version.
 ```
 
 ## 10.2 Database Schema (PostgreSQL)
@@ -935,11 +939,24 @@ founders (
   twitter_url     text
 )
 
+-- LICENSE KEYS (board activation)
+license_keys (
+  id              uuid PRIMARY KEY,
+  workspace_id    uuid REFERENCES companies,  -- the workspace (company) this key belongs to
+  key_hash        text UNIQUE NOT NULL,
+  key_prefix      text NOT NULL,              -- "KOVA-A1B2C" for display
+  name            text,                        -- "Production Board" etc.
+  activated_at    timestamptz,
+  revoked_at      timestamptz NULL,
+  created_by      uuid REFERENCES users,
+  created_at      timestamptz
+)
+
 -- BOARDS
 boards (
   id              uuid PRIMARY KEY,
   company_id      uuid REFERENCES companies,
-  api_key_hash    text NOT NULL,
+  license_key_id  uuid REFERENCES license_keys,
   board_url       text,
   custom_domain   text,
   theme           jsonb DEFAULT '{}',
@@ -1271,7 +1288,7 @@ audit_log (
 | **AI** | Claude API (Anthropic) | Resume parsing, job extraction, matching, interviews. |
 | **Email** | Resend | Developer-first. React Email templates. |
 | **Storage** | S3 or Cloudflare R2 | Resumes, logos, video recordings. |
-| **Auth** | Better Auth or Lucia | OAuth for candidates. API keys for boards. |
+| **Auth** | Better Auth or Lucia | OAuth for candidates. License keys for boards. API keys for developers. |
 | **Monitoring** | Sentry + Axiom | Errors + logs. |
 | **Deploy** | Vercel (web) + Railway/Fly (API, workers) | Vercel for frontend. Railway for long-running services. |
 | **CI/CD** | GitHub Actions | Standard. Fast. |
@@ -1348,13 +1365,51 @@ kova/
 | User Type | Auth Method | Flow |
 |-----------|------------|------|
 | **Candidate** | Magic link (primary), Google OAuth, LinkedIn OAuth, GitHub OAuth | Enter email -> click link -> logged in. Or "Sign in with Google/LinkedIn/GitHub". No passwords by default. |
-| **Company Admin** | Magic link (primary), Google OAuth | Sign up -> create company -> get API key. Invite team members via email. |
-| **Company Member** | Invite link -> Magic link / OAuth | Admin invites by email -> member clicks link -> creates account -> auto-joined to company. |
+| **Company Admin** | Magic link (primary), Google OAuth | Sign up -> create workspace -> get license key. Invite team members via email. |
+| **Company Member** | Invite link -> Magic link / OAuth | Admin invites by email -> member clicks link -> creates account -> auto-joined to workspace. |
 | **Platform Admin** | Magic link + mandatory TOTP MFA | Internal team only. Elevated access to admin dashboard. MFA enforced. |
 
 **Why magic link as primary**: Startup founders hate password forms. Magic link = enter email, click link, done. Zero friction. Passwords available as optional fallback.
 
-## 11.2 Auth Flows
+## 11.2 Multi-Workspace Support (Cloud Version)
+
+A single user account can belong to **multiple company workspaces**. This is critical for:
+- HR consultants managing hiring for multiple startups
+- Fractional HR leads working across 2-3 companies
+- Agency recruiters managing multiple client accounts
+- Founders who are involved in multiple companies
+
+**How it works:**
+
+```
+User: sarah@hrpro.com
+  +-- Workspace: Acme Inc (role: Admin)
+  +-- Workspace: Foo Corp (role: Hiring Manager)
+  +-- Workspace: Bar Labs (role: Owner)
+```
+
+**Workspace switcher** (cloud.kova.sh):
+```
++------------------------------------------+
+| KOVA CLOUD                 sarah@hrpro   |
+|                                          |
+| [v] Acme Inc                             |
+|     Foo Corp                             |
+|     Bar Labs                             |
+|     + Create new workspace               |
++------------------------------------------+
+```
+
+- Top-left workspace switcher (like Slack, Notion, Linear)
+- Each workspace has its own: jobs, candidates, applications, board connection, settings, license key
+- User permissions are scoped per workspace (admin in one, viewer in another)
+- Switching workspaces is instant (no re-login)
+- Data is fully isolated between workspaces — no cross-workspace data leakage
+- Notifications indicate which workspace they're from: "[Acme] New candidate for Sr. Engineer"
+
+**Note on OSS board**: The self-hosted board is always single-company. Multi-workspace is a cloud-only feature. The board connects to one workspace via its license key.
+
+## 11.3 Auth Flows
 
 **Candidate signup:**
 ```
@@ -1372,29 +1427,62 @@ cloud.kova.sh/signup -> Enter email + company name
   -> Magic link sent -> click -> logged in
   -> Onboarding wizard:
      1. Company profile (name, website, industry, size)
-     2. Generate API key (shown once, copy to clipboard)
+     2. Generate license key (shown once, copy to clipboard)
      3. "Deploy your board" instructions (link to GitHub repo)
   -> Dashboard available immediately
+  -> User can create additional workspaces later from the workspace switcher
 ```
 
-**OSS board team auth:**
+**OSS board team management:**
 ```
-Board admin (/admin) -> invite team member by email
+Board admin (/admin) -> Team -> Invite Member
+  -> Enter email + select role (Admin, Hiring Manager, Viewer)
   -> Invitee gets email with invite link
-  -> Click -> create account (magic link / OAuth)
-  -> Auto-joined to company with assigned role
+  -> Click -> create account (magic link / OAuth) or log into existing account
+  -> Auto-joined to this board's workspace with assigned role
   -> Invite link expires after 7 days
+
+Board admin can also:
+  -> View all team members and their roles
+  -> Change a member's role
+  -> Remove a member (revokes access immediately)
+  -> Transfer ownership to another admin
 ```
 
-## 11.3 API Key System
+## 11.4 License Key System
 
-**Key format**: `kova_live_sk_` + 32 random alphanumeric chars (e.g., `kova_live_sk_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`)
+The connection between the OSS board and Kova Cloud uses a **license key** (not an API key). This distinction matters:
+- A **license key** activates the board's connection to the Kova ecosystem. It's baked into the deployment.
+- **API keys** are separate, used by developers to interact with the API programmatically (SDK, CLI, integrations).
 
-**Key scopes:**
+**License key format**: `KOVA-` + 4 groups of 5 alphanumeric chars (e.g., `KOVA-A1B2C-D3E4F-G5H6I-J7K8L`)
+
+**License key properties:**
+
+| Property | Spec |
+|----------|------|
+| **Format** | `KOVA-XXXXX-XXXXX-XXXXX-XXXXX` (human-readable, easy to copy/paste) |
+| **Scope** | Always tied to one workspace (company). Cannot be shared across workspaces. |
+| **Capabilities** | Board sync, job distribution, receive platform applications, analytics, AI matching, email delegation. |
+| **Activation** | Set as env var: `KOVA_LICENSE_KEY=KOVA-A1B2C-D3E4F-G5H6I-J7K8L`. Board validates on boot. |
+| **Validation** | Board calls `POST /licenses/validate` on startup. Cloud returns: valid/invalid, workspace name, feature flags, sync endpoint. |
+| **Revocation** | Revocable from cloud dashboard. Board gets 401 on next sync attempt. Falls back to standalone mode gracefully. |
+| **One per board** | Each board instance uses exactly one license key. One workspace can have multiple boards (e.g., staging + production). |
+| **Free** | License keys are free during the wedge phase. Unlimited boards per workspace. |
+
+**API keys** (separate, for developers):
+
+| Property | Spec |
+|----------|------|
+| **Format** | `kova_live_sk_` + 32 random chars |
+| **Scope** | Tied to a workspace. Scoped by permissions. |
+| **Purpose** | Programmatic API access: SDK, CLI, custom integrations, webhooks. |
+| **Created by** | Workspace admin via cloud dashboard or CLI. |
+
+**API key scopes:**
 
 | Scope | What It Allows | Who Gets It |
 |-------|---------------|-------------|
-| `board:sync` | Sync jobs and receive applications between board and cloud | OSS board (auto-granted) |
 | `jobs:read` | Read job listings | Any API consumer |
 | `jobs:write` | Create, edit, archive jobs | Company admin/member |
 | `candidates:read` | Read candidate profiles (for matched candidates only) | Company with applications |
@@ -1403,31 +1491,29 @@ Board admin (/admin) -> invite team member by email
 | `analytics:read` | Read board and job analytics | Company admin |
 | `admin:*` | Full platform admin access | Platform admins only |
 
-**Key lifecycle:**
-- Created via dashboard or API (`POST /api-keys`)
-- Stored as bcrypt hash in DB — plaintext shown once at creation, never again
-- `key_prefix` stored for identification in dashboard ("...abc123")
-- Optional expiration date
-- Revocable instantly (soft delete with `revoked_at` timestamp)
-- Rate limited per key (tracked via Redis)
-- Last-used timestamp updated on each request
-
-## 11.4 Session Management
+## 11.5 Session Management
 
 - Sessions stored in PostgreSQL (not Redis — survives cache flush)
 - Session token: signed JWT with short expiry (15 min), auto-refreshed via refresh token (30 days)
 - Refresh token rotation: each refresh issues a new refresh token and invalidates the old one
 - Concurrent sessions allowed (user can be logged in on phone + desktop)
+- Session includes `active_workspace_id` — tracks which workspace the user is currently viewing
 - "Sign out everywhere" option clears all sessions for a user
 
-## 11.5 Company Roles & Permissions
+## 11.6 Company Roles & Permissions
 
-| Role | Jobs | Candidates | Applications | Settings | Billing | Invite |
-|------|------|-----------|-------------|----------|---------|--------|
-| **Owner** | CRUD | View matched | Advance/reject | Full | Full | Yes |
-| **Admin** | CRUD | View matched | Advance/reject | Full | View | Yes |
-| **Hiring Manager** | View + edit assigned | View for own jobs | Advance/reject own | None | None | No |
-| **Viewer** | View | None | View own | None | None | No |
+| Role | Jobs | Candidates | Applications | Settings | Team | License Key |
+|------|------|-----------|-------------|----------|------|-------------|
+| **Owner** | CRUD | View matched | Advance/reject | Full | Add/remove/change roles | View/regenerate |
+| **Admin** | CRUD | View matched | Advance/reject | Full | Add/remove (not owner) | View |
+| **Hiring Manager** | View + edit assigned | View for own jobs | Advance/reject own | None | None | None |
+| **Viewer** | View | None | View own | None | None | None |
+
+**Owner-specific powers:**
+- Transfer ownership to another admin
+- Delete the workspace entirely
+- Regenerate the license key (invalidates old one)
+- Only one owner per workspace (can be transferred, not shared)
 
 ---
 
@@ -2074,7 +2160,7 @@ Companies must have full control over whether and how their jobs appear on the a
 |-------|----------|---------------|
 | **All Jobs** (default) | Every job on the board automatically appears on kova.sh. Maximum distribution. | Most companies — this is the whole value proposition of connecting. |
 | **Selected Jobs** | Only jobs explicitly marked `show_on_platform=true` appear on kova.sh. Per-job toggle in board admin. | Companies that want some roles private (e.g., confidential exec search) while distributing others. |
-| **None** | No jobs appear on kova.sh. Board operates in standalone mode. API key still works for analytics, AI matching for direct applicants, and future HR features. | Stealth-mode companies, companies using Kova board for its UX but not wanting public distribution. |
+| **None** | No jobs appear on kova.sh. Board operates in standalone mode. License key still works for analytics, AI matching for direct applicants, and future HR features. | Stealth-mode companies, companies using Kova board for its UX but not wanting public distribution. |
 
 ## 21.2 How It Works
 
@@ -2280,8 +2366,8 @@ The board needs to send transactional emails: application confirmations to candi
 
 | Scenario | Email Provider | How |
 |----------|---------------|-----|
-| **Board connected to Kova Cloud** (has API key) | **Kova Cloud sends emails on behalf of the board** | Board tells cloud to send email via sync API. Cloud uses Resend. Sender: `notifications@kova.sh` or custom domain. Zero config for the company. |
-| **Board without API key** (standalone mode) | **Company provides SMTP or Resend API key** | Set `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` env vars. Or `RESEND_API_KEY`. Fallback: no emails sent, all notifications are in-app only. |
+| **Board connected to Kova Cloud** (has license key) | **Kova Cloud sends emails on behalf of the board** | Board tells cloud to send email via sync API. Cloud uses Resend. Sender: `notifications@kova.sh` or custom domain. Zero config for the company. |
+| **Board without license key** (standalone mode) | **Company provides SMTP or Resend API key** | Set `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` env vars. Or `RESEND_API_KEY`. Fallback: no emails sent, all notifications are in-app only. |
 
 **Default (connected board):** The board delegates email to Kova Cloud. This means:
 - Zero email config for the company (huge DX win)
