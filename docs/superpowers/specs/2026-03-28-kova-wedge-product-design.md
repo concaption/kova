@@ -2336,29 +2336,42 @@ The board needs persistent storage for jobs, applications, team members, and set
 
 | Deploy Target | Database | How It Works |
 |--------------|----------|-------------|
-| **Vercel** (recommended) | **Neon (serverless Postgres)** or **Turso (SQLite on edge)** | Free tier is sufficient for most boards. Auto-provisioned during `npx create-kova-board`. Connection string set as env var. |
+| **Vercel** (recommended) | **Neon (serverless Postgres)** | Free tier: 0.5 GB storage, 190 compute hours/month. Auto-provisioned during `npx create-kova-board`. |
 | **Railway** | **Railway Postgres** | Railway offers one-click Postgres addon. Provisioned automatically. |
-| **Docker (self-hosted)** | **SQLite** (embedded) or **Postgres** (compose service) | docker-compose includes Postgres. For single-server deploys, SQLite works fine (embedded, zero config). |
-| **Netlify** | **Neon or Turso** | Same as Vercel — external serverless DB. |
+| **Docker (self-hosted)** | **Postgres** (compose service) | docker-compose includes Postgres. Zero config. |
+| **Netlify** | **Neon** | Same as Vercel — serverless Postgres. |
+| **VPS (bare metal)** | **Postgres** (system package) | Standard `apt install postgresql`. Most control. |
 
-**Recommended default: Turso (libSQL/SQLite)**
-- Zero-config for simple deploys (embedded SQLite that syncs to edge)
-- Free tier: 500 databases, 9GB storage, 25M row reads/month
-- Works everywhere (Vercel, Railway, Docker, Netlify)
-- Migrations via Drizzle ORM (same as the main platform)
-- For high-traffic boards, upgrade to Neon Postgres
+**Recommended default: Neon (serverless Postgres)**
+
+Why Postgres everywhere (not SQLite):
+- **Concurrent writes**: Multiple candidates applying simultaneously need proper write concurrency. SQLite has a single-writer lock that queues all writes — breaks down at 50+ concurrent users.
+- **Serverless compatibility**: Vercel/Netlify are serverless. SQLite needs local disk (ephemeral on serverless). Turso solves this but adds complexity. Neon is serverless Postgres — purpose-built for this.
+- **Same engine as Kova Cloud**: Board and cloud both use Postgres. Same Drizzle ORM schema. Same migration tooling. Same query patterns. Zero cognitive overhead for contributors.
+- **Scale headroom**: A Series B company processing 10k+ applications/month needs real concurrency. Postgres handles this effortlessly. SQLite would choke on write contention.
+- **Free tier is generous**: Neon free tier (0.5 GB, 190 compute hours) supports boards with up to ~50k applications and 100 concurrent users. Covers 99% of companies.
 
 **Setup flow:**
 ```
 npx create-kova-board
   -> "Where are you deploying?" [Vercel / Railway / Docker / Other]
-  -> Vercel: "We'll set up a free Turso database for you"
-     -> Auto-creates Turso database
-     -> Sets TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in .env
-  -> Docker: "Using embedded SQLite (no setup needed)"
-     -> Writes to ./data/kova.db
-  -> Board is ready. All data stored locally.
+  -> Vercel: "We'll provision a free Neon Postgres database"
+     -> Auto-creates Neon project + database
+     -> Sets DATABASE_URL in .env
+  -> Railway: "We'll add a Postgres addon to your project"
+     -> Auto-provisions Railway Postgres
+  -> Docker: "Postgres included in docker-compose"
+     -> docker-compose up -> Postgres running on port 5432
+  -> Board is ready. All data stored in Postgres.
 ```
+
+**Scaling path:**
+| Board Size | DB Tier | Cost |
+|-----------|---------|------|
+| Startup (< 500 apps/mo) | Neon Free | $0 |
+| Growing (500-5k apps/mo) | Neon Launch ($19/mo) | $19/mo |
+| Scale (5k-50k apps/mo) | Neon Scale or Railway Pro | $50-100/mo |
+| Enterprise (50k+ apps/mo) | Self-hosted Postgres or Neon Business | $200+/mo |
 
 ## 23.2 Board Email Infrastructure
 
@@ -2388,7 +2401,7 @@ EMAIL_FROM=hiring@acme.com
 ## 23.3 Board-Cloud Data Relationship
 
 ```
-Board Local DB (Turso/SQLite/Postgres)     Kova Cloud DB (PostgreSQL)
+Board Local DB (Postgres via Neon)         Kova Cloud DB (PostgreSQL)
 +---------------------------+              +---------------------------+
 | jobs (source of truth     |  -- sync --> | jobs (copy, indexed for   |
 |  for this company's jobs) |              |  search if visible)       |
