@@ -148,7 +148,7 @@ Both sides grow simultaneously. Scrapers bootstrap supply before companies opt i
 +---------------------------------------------------------------------+
 |              OPEN-SOURCE JOB BOARD (Deployed by companies)           |
 |                                                                      |
-|  Self-hosted | One-click deploy (Vercel/Railway/Docker)              |
+|  Self-hosted | One-click deploy (Vercel/Netlify/Railway/Docker)      |
 |  Connects to Kova Cloud via license key                                  |
 |  Jobs sync bidirectionally: local board <-> aggregated platform      |
 |  Theming, custom domain, company branding                            |
@@ -1336,21 +1336,21 @@ audit_log (
 | Layer | Technology | Hosting Options |
 |-------|-----------|----------------|
 | **OSS Job Board** | Next.js 15, Tailwind, TypeScript | Vercel, Netlify, Railway, Docker, any Node host |
-| **Aggregated Platform** | Next.js 15, Tailwind, TypeScript | Same as board. Shared component library. |
-| **Cloud Dashboard** | Next.js 15, Tailwind, TypeScript | Same as platform. Company workspace management. |
-| **Admin Dashboard** | Next.js 15, Tailwind, TypeScript | Internal only. Scraper/outreach/moderation management. |
-| **API** | FastAPI, Python 3.12 | Railway, Fly.io, AWS ECS, Docker, any Python host |
-| **Database** | PostgreSQL 16, SQLAlchemy + Alembic | Self-hosted, Neon, Supabase, Railway Postgres, RDS, any Postgres host |
-| **Search** | Typesense | Self-hosted, Typesense Cloud |
-| **Cache** | Redis | Self-hosted, Upstash, ElastiCache, Railway Redis, any Redis host |
-| **Task Queue** | Celery + Redis (broker) | Same host as API. Workers scale independently. |
-| **Scraping** | Python, Playwright, Scrapy | Railway, Docker, any Python host |
+| **Aggregated Platform** | Next.js 15, Tailwind, TypeScript | Vercel (our deployment). Shared component library. |
+| **Cloud Dashboard** | Next.js 15, Tailwind, TypeScript | Vercel (our deployment). Company workspace management. |
+| **Admin Dashboard** | Next.js 15, Tailwind, TypeScript | Vercel (our deployment, internal only). Scraper/outreach/moderation management. |
+| **API** | FastAPI, Python 3.12 | Hetzner VPS via Docker. Any VPS/Docker host works. |
+| **Database** | PostgreSQL 16, SQLAlchemy + Alembic | Hetzner VPS via Docker Compose. Any Postgres host works (Neon, Supabase, RDS, etc.). |
+| **Search** | Typesense | Hetzner VPS via Docker Compose. Self-hosted or Typesense Cloud. |
+| **Cache** | Redis | Hetzner VPS via Docker Compose. Any Redis host works (Upstash, ElastiCache, etc.). |
+| **Task Queue** | Celery + Redis (broker) | Hetzner VPS via Docker (same host as API). Workers scale independently. |
+| **Scraping** | Python, Playwright, Scrapy | Hetzner VPS via Docker (same host as API/workers). |
 | **AI** | Claude API (Anthropic) | Anthropic API (required dependency) |
 | **Email** | SMTP (any provider) | Resend, SendGrid, Postmark, Amazon SES, self-hosted SMTP |
 | **Object Storage** | S3-compatible | AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces |
 | **Auth** | FastAPI auth (jose + passlib) | Self-contained within the API |
 | **Monitoring** | OpenTelemetry (standard) | Sentry, Axiom, Datadog, Grafana — any OTEL-compatible backend |
-| **CI/CD** | GitHub Actions | GitHub Actions, GitLab CI, any CI system |
+| **CI/CD** | GitHub Actions | GitHub Actions builds Docker images for backend, pushes to Hetzner. Vercel auto-deploys frontends on git push. |
 
 **Why FastAPI (not Hono/Express/Node):**
 - The heaviest backend work is AI-powered (resume parsing, matching, job extraction, interview analysis). Python is the native language for this. With FastAPI, AI logic and API live in the same process — no inter-service network hops.
@@ -1398,37 +1398,45 @@ kova/
 ## 10.5 Infrastructure
 
 ```
-                    +-------------+
-                    |  Cloudflare  |
-                    |  (DNS + CDN) |
-                    +------+------+
-                           |
-          +----------------+----------------+
-          v                v                v
-   +------------+  +------------+   +------------+
-   |   Vercel   |  |   Vercel   |   |  Railway   |
-   | apps/web   |  | apps/board |   |  apps/api  |
-   +------------+  +------------+   +------+-----+
-                                           |
-                    +----------------------+
-                    |                      |
-             +------v------+       +------v------+
-             | PostgreSQL   |       |    Redis    |
-             |              |       |             |
-             +-------------+       +------+------+
-             +-------------+               |
-                                    +------v------+
-                                    |   Celery    |
-                                    |   Workers   |
-                                    | - Scraper   |
-                                    | - AI jobs   |
-                                    | - Email     |
-                                    | - Matching  |
-                                    +-------------+
-          +------------+  +------------+  +----------+
-          | Typesense  |  | S3 / R2    |  |  Resend  |
-          | (search)   |  | (files)    |  | (email)  |
-          +------------+  +------------+  +----------+
+                         +-------------+
+                         |  Cloudflare  |
+                         |  (DNS + CDN) |
+                         +------+------+
+                                |
+          +----------+----------+----------+
+          v          v          v          v
+   +----------+ +----------+ +----------+ +-------------------+
+   |  Vercel  | |  Vercel  | |  Vercel  | | Company's choice  |
+   | apps/web | |apps/cloud| |apps/admin| | apps/board (OSS)  |
+   +----------+ +----------+ +----------+ | Vercel, Netlify,  |
+                                          | Railway, Docker…  |
+                                          +-------------------+
+
+   +----------------------------------------------------------+
+   |              HETZNER VPS (Docker Compose)                 |
+   |                                                           |
+   |  +------------+   +------------+   +------------------+   |
+   |  |  FastAPI    |   | Celery     |   | Scrapers /       |   |
+   |  |  apps/api   |   | Workers    |   | Outreach         |   |
+   |  +------+------+   | - AI jobs  |   | (Python)         |   |
+   |         |          | - Email    |   +------------------+   |
+   |         |          | - Matching |                          |
+   |         |          +------+-----+                          |
+   |         |                 |                                |
+   |  +------v------+  +------v------+  +------------------+   |
+   |  | PostgreSQL  |  |    Redis    |  |    Typesense     |   |
+   |  | (primary DB)|  | (cache +   |  |    (search)      |   |
+   |  |             |  |  broker)   |  |                   |   |
+   |  +-------------+  +------------+  +------------------+   |
+   +----------------------------------------------------------+
+
+          +------------+  +----------+
+          | S3 / R2    |  |  Resend  |
+          | (files)    |  | (email)  |
+          +------------+  +----------+
+
+CI/CD: GitHub Actions builds Docker images -> pushes to Hetzner VPS.
+       Vercel auto-deploys all frontend apps on git push.
 ```
 
 ---
@@ -2169,8 +2177,8 @@ except AIServiceError:
 | **Redis** | Cache down | Application functions without cache (slower). Queue jobs are durable (Redis AOF persistence + Celery retry). Managed Redis providers handle failover automatically. |
 | **Typesense** | Search down | Fall back to PostgreSQL full-text search (slower but functional). |
 | **S3/R2** | Storage down | Extremely rare (11 nines durability). Resume uploads queue locally and retry. |
-| **Vercel** | Frontend down | Cloudflare CDN serves cached pages. API on Railway is independent. |
-| **Railway** | API/workers down | Railway auto-restarts crashed services. Health check endpoints for monitoring. Multiple replicas for API. |
+| **Vercel** | Frontend down | Cloudflare CDN serves cached pages. API on Hetzner is independent. |
+| **Hetzner VPS** | API/workers down | Docker restart policies auto-restart crashed containers. Health check endpoints for monitoring. Systemd ensures Docker Compose services survive reboots. |
 
 ## 20.4 Queue Resilience
 
@@ -2219,7 +2227,7 @@ Degraded Level 3 (Database issues):
 | **AI service** | Custom health check | > 10% failure rate in 5 min window |
 | **Outreach deliverability** | Email provider dashboard + custom | Bounce rate > 5% on any domain |
 | **Uptime** | Better Uptime or similar | Any service down > 2 min |
-| **Disk/memory** | Railway metrics | > 80% utilization |
+| **Disk/memory** | Docker / VPS metrics (Grafana, htop, or OTEL collector) | > 80% utilization |
 
 All critical alerts route to Slack #alerts. P1 incidents page on-call via PagerDuty/Opsgenie.
 

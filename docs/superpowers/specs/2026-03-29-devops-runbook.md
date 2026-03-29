@@ -1,6 +1,6 @@
 # Kova -- DevOps & Deployment Runbook
 
-## Document Version: 1.0 | Date: 2026-03-29
+## Document Version: 2.0 | Date: 2026-03-29
 
 ---
 
@@ -119,14 +119,16 @@ Staging mirrors production topology exactly. It is deployed automatically on eve
 | apps/board | Vercel (preview branch) | `staging-board.kova.sh` |
 | apps/cloud | Vercel (preview branch) | `staging-cloud.kova.sh` |
 | apps/admin | Vercel (preview branch) | `staging-admin.kova.sh` |
-| apps/api | Railway (staging service) | `staging-api.kova.sh` |
-| apps/workers | Railway (staging service) | -- (no public URL) |
-| apps/scraper | Railway (staging service) | -- (no public URL) |
-| apps/outreach | Railway (staging service) | -- (no public URL) |
-| PostgreSQL | Neon (staging branch) | Neon connection string |
-| Redis | Upstash (staging instance) | Upstash connection string |
-| Typesense | Typesense Cloud (staging cluster) | Typesense Cloud URL |
+| apps/api | Hetzner VPS (Docker, staging compose project) | `staging-api.kova.sh` |
+| apps/workers | Hetzner VPS (Docker, staging compose project) | -- (no public URL) |
+| apps/scraper | Hetzner VPS (Docker, staging compose project) | -- (no public URL) |
+| apps/outreach | Hetzner VPS (Docker, staging compose project) | -- (no public URL) |
+| PostgreSQL | Hetzner VPS (Docker) | `localhost:5433` on staging VPS |
+| Redis | Hetzner VPS (Docker) | `localhost:6380` on staging VPS |
+| Typesense | Hetzner VPS (Docker) | `localhost:8109` on staging VPS |
 | S3 storage | Cloudflare R2 (staging bucket) | R2 endpoint |
+
+Staging can run on a smaller Hetzner VPS (e.g., CX21) or on the same production VPS using a separate Docker Compose project with different ports and a `kova-staging` project prefix.
 
 **Staging data policy:** Staging is seeded with anonymized production data on a weekly basis (Sunday 02:00 UTC). Candidate PII is replaced with faker-generated data. Company data is kept as-is since it is public business information.
 
@@ -143,18 +145,19 @@ uv run python scripts/anonymize_and_seed_staging.py \
 
 | Component | Production Target | URL |
 |-----------|------------------|-----|
-| apps/web | Vercel | `kova.sh` |
-| apps/board | Vercel (template; companies deploy their own) | `board.kova.sh` (demo) |
-| apps/cloud | Vercel | `cloud.kova.sh` |
-| apps/admin | Vercel | `admin.kova.sh` |
-| apps/api | Railway (production service, 2+ replicas) | `api.kova.sh` |
-| apps/workers | Railway (production service, 2+ replicas) | -- |
-| apps/scraper | Railway (production service) | -- |
-| apps/outreach | Railway (production service) | -- |
-| PostgreSQL | Neon (production branch) | Neon connection string |
-| Redis | Upstash (production instance) | Upstash connection string |
-| Typesense | Typesense Cloud (production cluster) | Typesense Cloud URL |
+| apps/web | Vercel (auto-deploy on git push) | `kova.sh` |
+| apps/board | OSS (companies deploy on their own infra: Vercel, Netlify, Docker, etc.) | `board.kova.sh` (demo) |
+| apps/cloud | Vercel (auto-deploy on git push) | `cloud.kova.sh` |
+| apps/admin | Vercel (auto-deploy on git push) | `admin.kova.sh` |
+| apps/api | Hetzner VPS (Docker container) | `api.kova.sh` |
+| apps/workers | Hetzner VPS (Docker container) | -- |
+| apps/scraper | Hetzner VPS (Docker container) | -- |
+| apps/outreach | Hetzner VPS (Docker container) | -- |
+| PostgreSQL | Hetzner VPS (Docker container) | `localhost:5432` on VPS |
+| Redis | Hetzner VPS (Docker container) | `localhost:6379` on VPS |
+| Typesense | Hetzner VPS (Docker container) | `localhost:8108` on VPS |
 | S3 storage | Cloudflare R2 (production bucket) | R2 endpoint |
+| Reverse proxy | Caddy (auto HTTPS via Let's Encrypt) on Hetzner VPS | -- |
 | DNS + CDN | Cloudflare | -- |
 | Monitoring | Sentry + Axiom | -- |
 | Uptime | Better Uptime | -- |
@@ -165,10 +168,10 @@ Every variable that exists in the system, and where it is set.
 
 | Variable | Local | Staging | Production | Used By |
 |----------|-------|---------|------------|---------|
-| `DATABASE_URL` | `postgres://kova:kova@localhost:5432/kova_dev` | Neon staging connection string | Neon production connection string | api, workers, scraper, outreach |
-| `REDIS_URL` | `redis://localhost:6379` | Upstash staging URL | Upstash production URL | api, workers, scraper, outreach |
-| `TYPESENSE_URL` | `http://localhost:8108` | Typesense Cloud staging URL | Typesense Cloud production URL | api, workers, web |
-| `TYPESENSE_API_KEY` | `dev-key` | Typesense Cloud staging key | Typesense Cloud production key | api, workers, web |
+| `DATABASE_URL` | `postgres://kova:kova@localhost:5432/kova_dev` | Hetzner staging Postgres URL | Hetzner production Postgres URL | api, workers, scraper, outreach |
+| `REDIS_URL` | `redis://localhost:6379` | Hetzner staging Redis URL | Hetzner production Redis URL | api, workers, scraper, outreach |
+| `TYPESENSE_URL` | `http://localhost:8108` | Hetzner staging Typesense URL | Hetzner production Typesense URL | api, workers, web |
+| `TYPESENSE_API_KEY` | `dev-key` | Staging Typesense key | Production Typesense key | api, workers, web |
 | `ANTHROPIC_API_KEY` | Optional (`sk-ant-...`) | `sk-ant-staging-...` | `sk-ant-prod-...` | api, workers |
 | `S3_ENDPOINT` | `http://localhost:9000` | R2 staging endpoint | R2 production endpoint | api, workers |
 | `S3_BUCKET` | `kova-dev` | `kova-staging` | `kova-production` | api, workers |
@@ -184,15 +187,15 @@ Every variable that exists in the system, and where it is set.
 | `AXIOM_TOKEN` | _(empty)_ | Axiom staging token | Axiom production token | api, workers |
 | `APP_ENV` | `development` | `staging` | `production` | all services |
 | `LOG_LEVEL` | `DEBUG` | `INFO` | `WARNING` | api, workers, scraper, outreach |
-| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | Upstash staging URL `/0` | Upstash production URL `/0` | workers, scraper, outreach |
-| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Upstash staging URL `/1` | Upstash production URL `/1` | workers, scraper, outreach |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | Hetzner staging Redis URL `/0` | Hetzner production Redis URL `/0` | workers, scraper, outreach |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Hetzner staging Redis URL `/1` | Hetzner production Redis URL `/1` | workers, scraper, outreach |
 | `CORS_ORIGINS` | `http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:3003` | `https://staging.kova.sh,https://staging-cloud.kova.sh,https://staging-admin.kova.sh` | `https://kova.sh,https://cloud.kova.sh,https://admin.kova.sh` | api |
 | `SESSION_SECRET` | `dev-secret-change-me` | Random 64-char hex | Random 64-char hex | api |
 | `JWT_SECRET` | `dev-jwt-secret` | Random 64-char hex | Random 64-char hex | api |
 | `WEBHOOK_SIGNING_SECRET` | `whsec_dev` | Random 32-char hex | Random 32-char hex | api |
 | `HUNTER_API_KEY` | _(empty)_ | Hunter.io staging key | Hunter.io production key | scraper |
 | `APOLLO_API_KEY` | _(empty)_ | Apollo.io staging key | Apollo.io production key | scraper |
-| `PGBOUNCER_URL` | _(not used)_ | PgBouncer staging URL | PgBouncer production URL | api (production only) |
+| `PGBOUNCER_URL` | _(not used)_ | PgBouncer staging URL (if configured) | PgBouncer production URL (if configured) | api (production only) |
 | `PROXY_POOL_URL` | _(not used)_ | Proxy pool staging endpoint | Proxy pool production endpoint | scraper |
 
 ---
@@ -207,42 +210,38 @@ Every variable that exists in the system, and where it is set.
                     |   DNS + CDN     |
                     +--------+---------+
                              |
-          +------------------+------------------+-------------------+
-          v                  v                  v                   v
-   +-----------+     +-----------+      +-----------+       +-----------+
-   |  Vercel   |     |  Vercel   |      |  Vercel   |       |  Vercel   |
-   | apps/web  |     | apps/cloud|      | apps/admin|       | apps/board|
-   | Next.js   |     | Next.js   |      | Next.js   |       | Next.js   |
-   | kova.sh   |     | cloud.    |      | admin.    |       | (template)|
-   |           |     | kova.sh   |      | kova.sh   |       |           |
-   +-----------+     +-----------+      +-----------+       +-----------+
-          |                |                  |
-          +----------------+------------------+
-                           |
-                           v
-                  +------------------+
-                  |    Railway       |
-                  |    apps/api      |
-                  |    FastAPI       |
-                  |    api.kova.sh   |
-                  |    (2+ replicas) |
-                  +--------+---------+
-                           |
-          +----------------+----------------+
-          |                |                |
-   +------v------+  +-----v------+  +------v------+
-   | PostgreSQL  |  |   Redis    |  | Typesense   |
-   | Neon        |  |  Upstash   |  | Cloud       |
-   +-------------+  +-----+------+  +-------------+
-                          |
-            +-------------+-------------+
-            |             |             |
-     +------v------+ +---v--------+ +--v-----------+
-     |  Railway    | |  Railway   | |  Railway     |
-     | apps/workers| | apps/      | | apps/        |
-     | Celery      | | scraper    | | outreach     |
-     | (2+ replicas| | (1 replica)| | (1 replica)  |
-     +-------------+ +------------+ +--------------+
+          +------------------+------------------+
+          |                                     |
+          v                                     v
+   +------+--------+--------+------+     +------+-------+
+   |         Vercel (auto-deploy)  |     | Company Infra|
+   | apps/web   | apps/cloud       |     | apps/board   |
+   | apps/admin | (all Next.js)    |     | (OSS, self-  |
+   | kova.sh    | cloud.kova.sh    |     |  hosted)     |
+   |            | admin.kova.sh    |     +--------------+
+   +---------------+---------------+
+                   |
+                   v
+   +===============================================+
+   |          Hetzner VPS (Docker Compose)          |
+   |                                                |
+   |  +--------+    +------------+    +-----------+ |
+   |  | Caddy  |--->| apps/api   |    | apps/     | |
+   |  | :443   |    | FastAPI    |    | workers   | |
+   |  | (auto  |    | :4000      |    | Celery    | |
+   |  |  HTTPS)|    +------------+    +-----------+ |
+   |  +--------+                                    |
+   |                +------------+    +-----------+ |
+   |                | apps/      |    | apps/     | |
+   |                | scraper    |    | outreach  | |
+   |                | Celery     |    | Celery    | |
+   |                +------------+    +-----------+ |
+   |                                                |
+   |  +------------+  +----------+  +------------+  |
+   |  | PostgreSQL |  |  Redis   |  | Typesense  |  |
+   |  | :5432      |  |  :6379   |  | :8108      |  |
+   |  +------------+  +----------+  +------------+  |
+   +================================================+
 
    +--------------+  +-----------+
    | Cloudflare   |  |  Resend   |
@@ -264,7 +263,7 @@ Every variable that exists in the system, and where it is set.
 ### apps/board (Next.js) -- Open-Source Job Board
 
 - **Purpose:** Company-deployed careers page. Self-hosted by each company.
-- **Deploy target:** Vercel (our demo), Docker, Railway, Netlify (by companies).
+- **Deploy target:** Companies deploy on their own infrastructure (Vercel, Netlify, Docker, etc.). We host a demo at `board.kova.sh`.
 - **Docker alternative:** `docker build -f apps/board/Dockerfile -t kova-board .`
 - **Port:** 3001 (local), varies by company deployment.
 - **Dependencies:** Own PostgreSQL instance, Kova Cloud API (optional via license key).
@@ -291,11 +290,11 @@ Every variable that exists in the system, and where it is set.
 ### apps/api (FastAPI) -- REST API
 
 - **Purpose:** All business logic. Every frontend, SDK, CLI, and webhook talks to this.
-- **Deploy target:** Railway (production, 2+ replicas behind Railway load balancer).
+- **Deploy target:** Hetzner VPS via Docker container (behind Caddy reverse proxy with auto HTTPS).
 - **Docker build:**
   ```bash
-  docker build -f apps/api/Dockerfile -t kova-api .
-  docker run -p 4000:4000 --env-file .env kova-api
+  docker build -f apps/api/Dockerfile -t ghcr.io/kova-sh/kova-api:latest .
+  docker run -p 4000:4000 --env-file .env ghcr.io/kova-sh/kova-api:latest
   ```
 - **Port:** 4000.
 - **Startup command:** `uvicorn apps.api.main:app --host 0.0.0.0 --port 4000 --workers 4`
@@ -306,7 +305,7 @@ Every variable that exists in the system, and where it is set.
 ### apps/workers (Celery) -- Background Task Processors
 
 - **Purpose:** AI matching, resume parsing, email sending, notification dispatch, scraper job orchestration.
-- **Deploy target:** Railway (2+ replicas for production).
+- **Deploy target:** Hetzner VPS via Docker container.
 - **Startup command:** `celery -A apps.workers.main worker --loglevel=info --concurrency=4 -Q default,matching,email,ai`
 - **Beat scheduler:** `celery -A apps.workers.main beat --loglevel=info` (single instance only).
 - **Dependencies:** PostgreSQL, Redis (broker + result backend), Claude API, SMTP, S3.
@@ -316,7 +315,7 @@ Every variable that exists in the system, and where it is set.
 ### apps/scraper (Python) -- Scraping & Discovery Engine
 
 - **Purpose:** Company discovery (Crunchbase, YC, AngelList, LinkedIn, Product Hunt, GitHub, X), job scraping (career pages, Greenhouse, Lever, Ashby public APIs).
-- **Deploy target:** Railway (1 replica; scales by adding more Celery workers consuming the `scraping` queue).
+- **Deploy target:** Hetzner VPS via Docker container (scales by increasing `--concurrency` or running additional container replicas).
 - **Startup command:** `celery -A apps.scraper.main worker --loglevel=info --concurrency=8 -Q scraping`
 - **Dependencies:** PostgreSQL, Redis, Claude API (for AI extraction), proxy pool.
 - **Health check:** Custom Celery health task that reports scraping queue depth and last successful run per source.
@@ -324,35 +323,36 @@ Every variable that exists in the system, and where it is set.
 ### apps/outreach (Python) -- Email Outreach Service
 
 - **Purpose:** Automated email sequences to discovered company founders.
-- **Deploy target:** Railway (1 replica).
+- **Deploy target:** Hetzner VPS via Docker container.
 - **Startup command:** `celery -A apps.outreach.main worker --loglevel=info --concurrency=2 -Q outreach`
 - **Dependencies:** PostgreSQL, Redis, SMTP/Resend, Claude API (for email personalization).
 - **Health check:** Custom Celery health task that reports outreach queue depth, sending domain health, and bounce rate.
 
 ## 2.3 Infrastructure Services
 
-### PostgreSQL (Neon)
+### PostgreSQL (Hetzner VPS, Docker)
 
 - **Version:** 16
-- **Connection pooling:** Neon built-in pooling (connection string with `-pooler` suffix) for API and workers. Direct connection for migrations only.
-- **Branching:** Neon branches used for staging (branched from production weekly).
-- **Backups:** Neon handles point-in-time recovery (PITR). 7-day retention on Pro plan.
+- **Connection pooling:** PgBouncer can be added as a sidecar container if connection count becomes a concern. For now, SQLAlchemy pool settings suffice.
+- **Backups:** Nightly `pg_dump` uploaded to Cloudflare R2 (see Section 4.2). Docker volume for data persistence.
+- **Data directory:** Mounted Docker volume (`pgdata:/var/lib/postgresql/data`).
 
-### Redis (Upstash)
+### Redis (Hetzner VPS, Docker)
 
-- **Version:** 7-compatible (Upstash serverless Redis).
+- **Version:** 7-alpine
 - **Database 0:** Celery broker (task queue).
 - **Database 1:** Celery result backend.
 - **Database 2:** Application cache (match score caches, rate limit counters, session data for fast lookup).
-- **Max memory policy:** `allkeys-lru` (evict least recently used keys when memory is full).
-- **Persistence:** Upstash handles durability automatically.
+- **Max memory policy:** `allkeys-lru` (evict least recently used keys when memory is full). Configured via `redis.conf` or command flags in Docker Compose.
+- **Persistence:** AOF enabled (`--appendonly yes`). Data stored on a mounted Docker volume.
 
-### Typesense (Typesense Cloud)
+### Typesense (Hetzner VPS, Docker)
 
 - **Version:** 27.1
 - **Collections:** `jobs` (main search index), `companies` (company search), `candidates` (internal matching).
-- **Cluster size:** 1 node for staging, 3-node HA cluster for production.
+- **Cluster size:** Single node (sufficient for current scale). Can add nodes later.
 - **Reindexing:** Full reindex runs nightly at 03:00 UTC via Celery Beat scheduled task.
+- **Data directory:** Mounted Docker volume (`tsdata:/data`).
 
 ### Cloudflare R2 (S3-Compatible Storage)
 
@@ -526,64 +526,65 @@ jobs:
 
 ### Staging Deploy (`deploy-staging.yml`) -- Auto on merge to main
 
+Frontends (apps/web, apps/cloud, apps/admin) auto-deploy to Vercel via the Vercel GitHub integration -- no workflow needed. Backend services are built as Docker images, pushed to GitHub Container Registry (ghcr.io), and deployed to Hetzner via SSH.
+
 ```yaml
 name: Deploy Staging
 on:
   push:
     branches: [main]
 
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+
 jobs:
-  deploy-api-staging:
+  build-and-push:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [api, workers, scraper, outreach]
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy API to Railway staging
-        uses: railwayapp/github-action@v1
+      - uses: docker/login-action@v3
         with:
-          service: kova-api-staging
-          environment: staging
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:staging
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=registry,ref=${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:staging
+          cache-to: type=inline
 
-  deploy-workers-staging:
+  deploy-staging:
     runs-on: ubuntu-latest
+    needs: [build-and-push]
     steps:
-      - uses: actions/checkout@v4
-      - name: Deploy workers to Railway staging
-        uses: railwayapp/github-action@v1
+      - name: Deploy to Hetzner staging via SSH
+        uses: appleboy/ssh-action@v1
         with:
-          service: kova-workers-staging
-          environment: staging
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-
-  deploy-scraper-staging:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy scraper to Railway staging
-        uses: railwayapp/github-action@v1
-        with:
-          service: kova-scraper-staging
-          environment: staging
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-
-  deploy-outreach-staging:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy outreach to Railway staging
-        uses: railwayapp/github-action@v1
-        with:
-          service: kova-outreach-staging
-          environment: staging
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          host: ${{ secrets.STAGING_VPS_HOST }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/kova-staging
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            docker compose -f docker-compose.production.yml pull
+            docker compose -f docker-compose.production.yml up -d --remove-orphans
+            docker image prune -f
 
   run-migrations-staging:
     runs-on: ubuntu-latest
-    needs: [deploy-api-staging]
+    needs: [deploy-staging]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
@@ -594,7 +595,7 @@ jobs:
 
   e2e-tests:
     runs-on: ubuntu-latest
-    needs: [deploy-api-staging, deploy-workers-staging, run-migrations-staging]
+    needs: [deploy-staging, run-migrations-staging]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -609,10 +610,12 @@ jobs:
           BASE_URL: https://staging.kova.sh
           API_URL: https://staging-api.kova.sh
 
-  # Vercel deploys are automatic via Vercel GitHub integration for frontend apps
+  # Vercel deploys frontends automatically via Vercel GitHub integration (no workflow needed)
 ```
 
 ### Production Deploy (`deploy-production.yml`) -- Manual approval or tag-based
+
+Frontends auto-deploy to Vercel on git push (including tags). Backend services are built as Docker images, pushed to ghcr.io, then pulled and restarted on Hetzner via SSH.
 
 ```yaml
 name: Deploy Production
@@ -624,6 +627,10 @@ on:
       confirm:
         description: 'Type "deploy" to confirm production deployment'
         required: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository }}
 
 jobs:
   validate:
@@ -637,9 +644,37 @@ jobs:
             exit 1
           fi
 
-  run-migrations-production:
+  build-and-push:
     runs-on: ubuntu-latest
     needs: [validate]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [api, workers, scraper, outreach]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:latest
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.ref_name }}
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=registry,ref=${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:latest
+          cache-to: type=inline
+
+  run-migrations-production:
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -656,19 +691,23 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
 
-  deploy-api-production:
+  deploy-production:
     runs-on: ubuntu-latest
     needs: [run-migrations-production]
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      - name: Deploy API to Railway production
-        uses: railwayapp/github-action@v1
+      - name: Deploy to Hetzner production via SSH
+        uses: appleboy/ssh-action@v1
         with:
-          service: kova-api-production
-          environment: production
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          host: ${{ secrets.PRODUCTION_VPS_HOST }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/kova
+            echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u kova-sh --password-stdin
+            docker compose -f docker-compose.production.yml pull
+            docker compose -f docker-compose.production.yml up -d --remove-orphans
+            docker image prune -f
       - name: Wait for health check
         run: |
           for i in $(seq 1 30); do
@@ -683,51 +722,9 @@ jobs:
           echo "::error::API health check failed after 5 minutes"
           exit 1
 
-  deploy-workers-production:
-    runs-on: ubuntu-latest
-    needs: [run-migrations-production]
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy workers to Railway production
-        uses: railwayapp/github-action@v1
-        with:
-          service: kova-workers-production
-          environment: production
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-
-  deploy-scraper-production:
-    runs-on: ubuntu-latest
-    needs: [run-migrations-production]
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy scraper to Railway production
-        uses: railwayapp/github-action@v1
-        with:
-          service: kova-scraper-production
-          environment: production
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-
-  deploy-outreach-production:
-    runs-on: ubuntu-latest
-    needs: [run-migrations-production]
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy outreach to Railway production
-        uses: railwayapp/github-action@v1
-        with:
-          service: kova-outreach-production
-          environment: production
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-
   post-deploy-verification:
     runs-on: ubuntu-latest
-    needs: [deploy-api-production, deploy-workers-production]
+    needs: [deploy-production]
     steps:
       - uses: actions/checkout@v4
       - name: Verify critical endpoints
@@ -754,18 +751,31 @@ jobs:
 
 ## 3.2 Rollback Procedures
 
-### Rollback API/Workers (Railway)
+### Rollback API/Workers (Hetzner Docker)
 
-Railway keeps every deploy as an immutable snapshot. Rolling back is instant.
+Every Docker image is tagged with the git SHA and version tag in ghcr.io. Rolling back means pointing docker-compose to a previous image tag.
 
 ```bash
-# List recent deploys
-railway deployments list --service kova-api-production
+# SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
 
-# Rollback to previous deploy
-railway rollback --service kova-api-production --to <deployment-id>
+# Check currently running image tags
+docker compose -f docker-compose.production.yml ps
+docker inspect kova-api | jq '.[0].Config.Image'
 
-# Or via Railway dashboard: Services > kova-api-production > Deployments > click "Rollback" on the target deploy
+# Rollback to a previous image tag (e.g., a previous git SHA or version tag)
+# Edit .env or docker-compose.production.yml to set the image tag:
+export IMAGE_TAG=<previous-git-sha-or-version>
+# Or edit the .env file:
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=${IMAGE_TAG}/" .env
+
+# Pull and restart with the old images
+docker compose -f docker-compose.production.yml pull
+docker compose -f docker-compose.production.yml up -d --remove-orphans
+
+# Verify health
+curl -sf https://api.kova.sh/health | jq .
 ```
 
 ### Rollback Frontend (Vercel)
@@ -783,6 +793,190 @@ vercel promote <deployment-url> --scope kova
 ### Rollback Database Migration
 
 See Section 4.4 for emergency migration rollback.
+
+## 3.3 Production Docker Compose (`docker-compose.production.yml`)
+
+This file lives on the Hetzner VPS at `/opt/kova/docker-compose.production.yml` and defines all backend services and infrastructure. An `.env` file in the same directory provides secrets and configuration.
+
+```yaml
+# docker-compose.production.yml
+# Deployed to Hetzner VPS at /opt/kova/
+
+services:
+  # --- Reverse Proxy ---
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - kova-api
+
+  # --- Application Services ---
+  kova-api:
+    image: ghcr.io/kova-sh/kova-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: uvicorn apps.api.main:app --host 0.0.0.0 --port 4000 --workers 4
+    env_file: .env
+    environment:
+      - APP_ENV=production
+    depends_on:
+      - postgres
+      - redis
+      - typesense
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  kova-workers:
+    image: ghcr.io/kova-sh/kova-workers:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: celery -A apps.workers.main worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-4} -Q default,matching,email,ai
+    env_file: .env
+    environment:
+      - APP_ENV=production
+    depends_on:
+      - postgres
+      - redis
+
+  kova-beat:
+    image: ghcr.io/kova-sh/kova-workers:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: celery -A apps.workers.main beat --loglevel=info
+    env_file: .env
+    environment:
+      - APP_ENV=production
+    depends_on:
+      - redis
+
+  kova-scraper:
+    image: ghcr.io/kova-sh/kova-scraper:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: celery -A apps.scraper.main worker --loglevel=info --concurrency=${SCRAPER_CONCURRENCY:-8} -Q scraping
+    env_file: .env
+    environment:
+      - APP_ENV=production
+    depends_on:
+      - postgres
+      - redis
+
+  kova-outreach:
+    image: ghcr.io/kova-sh/kova-outreach:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: celery -A apps.outreach.main worker --loglevel=info --concurrency=2 -Q outreach
+    env_file: .env
+    environment:
+      - APP_ENV=production
+    depends_on:
+      - postgres
+      - redis
+
+  # --- Infrastructure Services ---
+  postgres:
+    image: postgres:16
+    container_name: kova-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kova}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-kova_production}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kova"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: kova-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 1gb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  typesense:
+    image: typesense/typesense:27.1
+    container_name: kova-typesense
+    restart: unless-stopped
+    environment:
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      TYPESENSE_DATA_DIR: /data
+    volumes:
+      - tsdata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8108/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
+  redisdata:
+  tsdata:
+  caddy_data:
+  caddy_config:
+```
+
+**Caddyfile** (placed at `/opt/kova/Caddyfile`):
+
+```
+api.kova.sh {
+    reverse_proxy kova-api:4000
+}
+```
+
+Caddy automatically obtains and renews TLS certificates from Let's Encrypt. Cloudflare DNS must point `api.kova.sh` to the Hetzner VPS IP (A record, not proxied through Cloudflare orange-cloud, or use Cloudflare DNS challenge for cert issuance).
+
+**`.env` file** (placed at `/opt/kova/.env`):
+
+```bash
+IMAGE_TAG=latest
+POSTGRES_USER=kova
+POSTGRES_PASSWORD=<strong-random-password>
+POSTGRES_DB=kova_production
+DATABASE_URL=postgres://kova:<password>@postgres:5432/kova_production
+REDIS_URL=redis://redis:6379
+TYPESENSE_URL=http://typesense:8108
+TYPESENSE_API_KEY=<strong-random-key>
+CELERY_BROKER_URL=redis://redis:6379/0
+CELERY_RESULT_BACKEND=redis://redis:6379/1
+CELERY_CONCURRENCY=4
+SCRAPER_CONCURRENCY=8
+ANTHROPIC_API_KEY=sk-ant-...
+S3_ENDPOINT=<r2-endpoint>
+S3_BUCKET=kova-production
+S3_ACCESS_KEY=<r2-access-key>
+S3_SECRET_KEY=<r2-secret-key>
+SMTP_HOST=smtp.resend.com
+SMTP_PORT=587
+SMTP_USER=resend
+SMTP_PASS=<resend-api-key>
+EMAIL_FROM=noreply@kova.sh
+SESSION_SECRET=<random-64-char-hex>
+JWT_SECRET=<random-64-char-hex>
+WEBHOOK_SIGNING_SECRET=<random-32-char-hex>
+SENTRY_DSN=<sentry-dsn>
+AXIOM_TOKEN=<axiom-token>
+CORS_ORIGINS=https://kova.sh,https://cloud.kova.sh,https://admin.kova.sh
+APP_ENV=production
+LOG_LEVEL=WARNING
+SLACK_ALERTS_WEBHOOK=<slack-webhook-url>
+```
 
 ---
 
@@ -832,20 +1026,18 @@ uv run alembic upgrade head --sql
 
 ## 4.2 Backup Strategy
 
-### Automated Backups (Neon)
+### Automated Backups (PostgreSQL on Hetzner)
 
-Neon provides continuous point-in-time recovery (PITR) with WAL archival.
+PostgreSQL runs as a Docker container on Hetzner with data stored on a persistent Docker volume. WAL archiving can be configured for point-in-time recovery if needed, but the primary backup strategy is nightly logical backups uploaded to Cloudflare R2.
 
 | Aspect | Configuration |
 |--------|--------------|
-| **Frequency** | Continuous (every transaction is captured via WAL) |
-| **Retention** | 7 days (Neon Pro plan) |
-| **Granularity** | Point-in-time, any second within the retention window |
-| **Location** | Neon-managed, multi-region |
+| **Frequency** | Nightly at 04:00 UTC (logical dump) |
+| **Retention** | Daily: 30 days, Weekly: 90 days, Monthly: 1 year |
+| **Granularity** | Daily snapshot (nightly `pg_dump`) |
+| **Location** | Cloudflare R2 (`kova-backups` bucket) |
 
-### Manual Logical Backups (Belt and Suspenders)
-
-In addition to Neon PITR, we take nightly logical backups.
+### Nightly Logical Backups
 
 ```bash
 # Nightly backup script (runs via GitHub Actions scheduled workflow at 04:00 UTC)
@@ -883,7 +1075,7 @@ echo "Backup complete: ${BACKUP_FILE}"
 **Backup verification (weekly, automated):**
 
 ```bash
-# Restore latest backup to a temporary Neon branch and run a smoke test
+# Restore latest backup to a temporary Postgres container on the VPS and run a smoke test
 #!/bin/bash
 set -euo pipefail
 
@@ -895,9 +1087,13 @@ aws s3 cp "s3://kova-backups/nightly/${LATEST_BACKUP}" /tmp/restore.sql.gz \
 
 gunzip /tmp/restore.sql.gz
 
-# Create temporary Neon branch
-neon branches create --name backup-verify-$(date +%Y%m%d) --project-id "$NEON_PROJECT_ID"
-VERIFY_URL=$(neon branches get --name backup-verify-$(date +%Y%m%d) --project-id "$NEON_PROJECT_ID" --output json | jq -r '.connection_uri')
+# Start a temporary Postgres container for verification
+docker run -d --name pg-verify \
+  -e POSTGRES_USER=kova -e POSTGRES_PASSWORD=verify -e POSTGRES_DB=kova_verify \
+  -p 5433:5432 postgres:16
+sleep 5  # Wait for Postgres to be ready
+
+VERIFY_URL="postgres://kova:verify@localhost:5433/kova_verify"
 
 # Restore into it
 psql "$VERIFY_URL" < /tmp/restore.sql
@@ -907,8 +1103,8 @@ psql "$VERIFY_URL" -c "SELECT count(*) FROM jobs WHERE status = 'active';"
 psql "$VERIFY_URL" -c "SELECT count(*) FROM candidates;"
 psql "$VERIFY_URL" -c "SELECT count(*) FROM applications;"
 
-# Delete the branch
-neon branches delete --name backup-verify-$(date +%Y%m%d) --project-id "$NEON_PROJECT_ID" --force
+# Clean up
+docker stop pg-verify && docker rm pg-verify
 
 echo "Backup verification passed"
 ```
@@ -974,17 +1170,21 @@ def downgrade():
 DATABASE_URL=$PRODUCTION_DATABASE_URL uv run alembic upgrade head
 
 # 5. Verify
-psql "$PRODUCTION_DATABASE_URL" -c "\d jobs" | grep new_column
+docker exec kova-postgres psql -U kova kova_production -c "\d jobs" | grep new_column
 ```
 
 **If the migration is so bad that the API cannot start (schema incompatibility):**
 
 ```bash
-# 1. Roll back the API deploy first (Railway instant rollback)
-railway rollback --service kova-api-production --to <previous-deployment-id>
+# 1. Roll back the API deploy first (revert to previous Docker image tag)
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=<previous-git-sha>/" .env
+docker compose -f docker-compose.production.yml pull kova-api
+docker compose -f docker-compose.production.yml up -d kova-api
 
 # 2. Connect to the production database and fix manually
-psql "$PRODUCTION_DATABASE_URL"
+docker exec -it kova-postgres psql -U kova kova_production
 
 # 3. If the migration created a new column the old app does not know about, that is safe
 #    (old app ignores unknown columns). No fix needed.
@@ -1001,17 +1201,24 @@ DATABASE_URL=$PRODUCTION_DATABASE_URL uv run alembic stamp <previous_revision_id
 # 6. Fix the migration file in code, commit, and redeploy
 ```
 
-**Nuclear option (Neon PITR restore):**
+**Nuclear option (restore from nightly backup):**
 
 ```bash
-# Restore the production database to a point before the bad migration ran
-# 1. Note the exact timestamp before the migration (from deploy logs)
-# 2. In Neon dashboard: Branches > production > "Restore to timestamp"
-# 3. Enter the timestamp (e.g., 2026-03-29T14:30:00Z)
-# 4. Neon creates a new branch at that point in time
-# 5. Swap the production branch to the restored one
-# 6. Rollback the API deploy to match the old schema
-# WARNING: This loses all data written after the restore point.
+# Restore the production database from the last nightly backup
+# 1. Download the latest backup from R2 (see Section 10.8)
+# 2. Stop all backend services to prevent writes:
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+docker compose -f docker-compose.production.yml stop kova-api kova-workers kova-scraper kova-outreach
+
+# 3. Restore the backup into Postgres:
+docker exec -i kova-postgres psql -U kova kova_production < /tmp/restore.sql
+
+# 4. Roll back the API image to the version matching the backup schema:
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=<matching-git-sha>/" .env
+docker compose -f docker-compose.production.yml up -d
+
+# WARNING: This loses all data written after the backup timestamp.
 # Only use as absolute last resort.
 ```
 
@@ -1023,32 +1230,35 @@ DATABASE_URL=$PRODUCTION_DATABASE_URL uv run alembic stamp <previous_revision_id
 
 | Secret | Purpose | Stored In | Services That Use It |
 |--------|---------|-----------|---------------------|
-| `DATABASE_URL` | PostgreSQL connection string (contains password) | Railway env vars, Vercel env vars | api, workers, scraper, outreach |
-| `REDIS_URL` | Redis connection string (contains password for Upstash) | Railway env vars | api, workers, scraper, outreach |
-| `ANTHROPIC_API_KEY` | Claude API access for AI features | Railway env vars | api, workers |
-| `SMTP_PASS` | Resend API key for sending emails | Railway env vars | api, outreach |
-| `S3_ACCESS_KEY` | Cloudflare R2 access key | Railway env vars | api, workers |
-| `S3_SECRET_KEY` | Cloudflare R2 secret key | Railway env vars | api, workers |
-| `SESSION_SECRET` | Signing key for session cookies | Railway env vars | api |
-| `JWT_SECRET` | Signing key for JWT tokens | Railway env vars | api |
-| `WEBHOOK_SIGNING_SECRET` | HMAC key for webhook payload signatures | Railway env vars | api |
-| `TYPESENSE_API_KEY` | Typesense cluster admin key | Railway env vars | api, workers |
-| `HUNTER_API_KEY` | Hunter.io API for email discovery | Railway env vars | scraper |
-| `APOLLO_API_KEY` | Apollo.io API for email discovery | Railway env vars | scraper |
-| `SENTRY_DSN` | Sentry error tracking ingest URL | Railway env vars, Vercel env vars | all services |
-| `AXIOM_TOKEN` | Axiom log ingest token | Railway env vars | api, workers |
-| `RAILWAY_TOKEN` | CI/CD deploy token for Railway | GitHub Actions secrets | CI/CD only |
-| `NEON_API_KEY` | Neon API for branch management | GitHub Actions secrets | CI/CD only |
+| `DATABASE_URL` | PostgreSQL connection string (contains password) | `.env` on Hetzner VPS | api, workers, scraper, outreach |
+| `REDIS_URL` | Redis connection string | `.env` on Hetzner VPS | api, workers, scraper, outreach |
+| `ANTHROPIC_API_KEY` | Claude API access for AI features | `.env` on Hetzner VPS | api, workers |
+| `SMTP_PASS` | Resend API key for sending emails | `.env` on Hetzner VPS | api, outreach |
+| `S3_ACCESS_KEY` | Cloudflare R2 access key | `.env` on Hetzner VPS | api, workers |
+| `S3_SECRET_KEY` | Cloudflare R2 secret key | `.env` on Hetzner VPS | api, workers |
+| `SESSION_SECRET` | Signing key for session cookies | `.env` on Hetzner VPS | api |
+| `JWT_SECRET` | Signing key for JWT tokens | `.env` on Hetzner VPS | api |
+| `WEBHOOK_SIGNING_SECRET` | HMAC key for webhook payload signatures | `.env` on Hetzner VPS | api |
+| `TYPESENSE_API_KEY` | Typesense admin key | `.env` on Hetzner VPS | api, workers |
+| `HUNTER_API_KEY` | Hunter.io API for email discovery | `.env` on Hetzner VPS | scraper |
+| `APOLLO_API_KEY` | Apollo.io API for email discovery | `.env` on Hetzner VPS | scraper |
+| `SENTRY_DSN` | Sentry error tracking ingest URL | `.env` on Hetzner VPS, Vercel env vars | all services |
+| `AXIOM_TOKEN` | Axiom log ingest token | `.env` on Hetzner VPS | api, workers |
+| `VPS_SSH_KEY` | SSH private key for deploying to Hetzner | GitHub Actions secrets | CI/CD only |
+| `PRODUCTION_VPS_HOST` | Hetzner production VPS IP/hostname | GitHub Actions secrets | CI/CD only |
+| `STAGING_VPS_HOST` | Hetzner staging VPS IP/hostname | GitHub Actions secrets | CI/CD only |
+| `VPS_SSH_USER` | SSH user for Hetzner VPS | GitHub Actions secrets | CI/CD only |
+| `GHCR_TOKEN` | GitHub Container Registry token (for pulling images on VPS) | GitHub Actions secrets, `.env` on Hetzner VPS | CI/CD, VPS |
 | `SLACK_DEPLOY_WEBHOOK` | Slack webhook for deploy notifications | GitHub Actions secrets | CI/CD only |
-| `SLACK_ALERTS_WEBHOOK` | Slack webhook for incident alerts | Railway env vars | api, workers |
+| `SLACK_ALERTS_WEBHOOK` | Slack webhook for incident alerts | `.env` on Hetzner VPS | api, workers |
 
 ## 5.2 Where Secrets Are Stored
 
 | Storage Location | What Goes Here | Access Control |
 |-----------------|----------------|----------------|
-| **Railway environment variables** | All runtime secrets for Python services (api, workers, scraper, outreach) | Railway team members with deploy access |
-| **Vercel environment variables** | `NEXT_PUBLIC_API_URL`, `SENTRY_DSN` (frontend secrets are minimal; no database credentials in frontends) | Vercel team members |
-| **GitHub Actions secrets** | CI/CD tokens (`RAILWAY_TOKEN`, `NEON_API_KEY`, `SLACK_DEPLOY_WEBHOOK`, `PRODUCTION_DATABASE_URL`, `STAGING_DATABASE_URL`) | Repository admins only |
+| **Hetzner VPS `.env` file** (`/opt/kova/.env`) | All runtime secrets for backend services (api, workers, scraper, outreach) and infrastructure (Postgres password, Redis, Typesense key) | SSH access restricted to deploy user; file permissions `600` |
+| **Vercel environment variables** (Vercel dashboard) | `NEXT_PUBLIC_API_URL`, `SENTRY_DSN` (frontend secrets are minimal; no database credentials in frontends) | Vercel team members |
+| **GitHub Actions secrets** | CI/CD tokens (`VPS_SSH_KEY`, `PRODUCTION_VPS_HOST`, `STAGING_VPS_HOST`, `VPS_SSH_USER`, `GHCR_TOKEN`, `SLACK_DEPLOY_WEBHOOK`, `PRODUCTION_DATABASE_URL`, `STAGING_DATABASE_URL`) | Repository admins only |
 | **Local `.env.local`** | Developer-local secrets (not committed, in `.gitignore`) | Individual developer machines |
 
 **Rules:**
@@ -1064,21 +1274,22 @@ DATABASE_URL=$PRODUCTION_DATABASE_URL uv run alembic stamp <previous_revision_id
 # 1. Generate new password
 NEW_PASSWORD=$(openssl rand -base64 32 | tr -d '=/+')
 
-# 2. Update password in Neon dashboard
-#    Neon Console > Project > Connection Details > Reset Password
+# 2. SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
 
-# 3. Construct new DATABASE_URL
-NEW_DB_URL="postgres://kova:${NEW_PASSWORD}@<neon-host>/<database>?sslmode=require"
+# 3. Update the Postgres password inside the running container
+docker exec -it kova-postgres psql -U kova -c "ALTER USER kova PASSWORD '${NEW_PASSWORD}';"
 
-# 4. Update in Railway (all services that use it)
-railway variables set DATABASE_URL="$NEW_DB_URL" --service kova-api-production
-railway variables set DATABASE_URL="$NEW_DB_URL" --service kova-workers-production
-railway variables set DATABASE_URL="$NEW_DB_URL" --service kova-scraper-production
-railway variables set DATABASE_URL="$NEW_DB_URL" --service kova-outreach-production
+# 4. Update DATABASE_URL in the .env file on the VPS
+# Edit /opt/kova/.env and update DATABASE_URL with the new password
+sed -i "s|^DATABASE_URL=.*|DATABASE_URL=postgres://kova:${NEW_PASSWORD}@postgres:5432/kova_production|" .env
 
-# 5. Redeploy all services (Railway auto-redeploys on env var change)
-# 6. Update GitHub Actions secret
-gh secret set PRODUCTION_DATABASE_URL --body "$NEW_DB_URL"
+# 5. Restart backend services to pick up new credentials
+docker compose -f docker-compose.production.yml restart kova-api kova-workers kova-scraper kova-outreach
+
+# 6. Update GitHub Actions secret (for CI migrations)
+gh secret set PRODUCTION_DATABASE_URL --body "postgres://kova:${NEW_PASSWORD}@<VPS_HOST>:5432/kova_production"
 
 # 7. Verify all services are healthy
 curl -sf https://api.kova.sh/health | jq .
@@ -1088,11 +1299,14 @@ curl -sf https://api.kova.sh/health | jq .
 
 ```bash
 # 1. Generate new key in Anthropic Console (console.anthropic.com > API Keys > Create Key)
-# 2. Update in Railway
-railway variables set ANTHROPIC_API_KEY="sk-ant-new-key-..." --service kova-api-production
-railway variables set ANTHROPIC_API_KEY="sk-ant-new-key-..." --service kova-workers-production
+# 2. SSH into Hetzner VPS and update .env
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+sed -i "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=sk-ant-new-key-...|" .env
 
-# 3. Services auto-redeploy
+# 3. Restart services that use the key
+docker compose -f docker-compose.production.yml restart kova-api kova-workers
+
 # 4. Verify AI features work
 curl -sf https://api.kova.sh/health | jq '.ai_status'
 
@@ -1105,10 +1319,14 @@ curl -sf https://api.kova.sh/health | jq '.ai_status'
 # 1. Generate new secret
 NEW_SECRET=$(openssl rand -hex 32)
 
-# 2. Update in Railway
-railway variables set JWT_SECRET="$NEW_SECRET" --service kova-api-production
+# 2. SSH into Hetzner VPS and update .env
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=${NEW_SECRET}|" .env
 
-# 3. Service auto-redeploys
+# 3. Restart API service
+docker compose -f docker-compose.production.yml restart kova-api
+
 # NOTE: This invalidates all existing sessions and JWTs. All users will need to re-login.
 # Schedule this during low-traffic hours (Sunday 04:00 UTC).
 ```
@@ -1117,13 +1335,15 @@ railway variables set JWT_SECRET="$NEW_SECRET" --service kova-api-production
 
 ```bash
 # 1. Create new key pair in Cloudflare dashboard > R2 > Manage API Tokens
-# 2. Update in Railway
-railway variables set S3_ACCESS_KEY="new-access-key" --service kova-api-production
-railway variables set S3_SECRET_KEY="new-secret-key" --service kova-api-production
-railway variables set S3_ACCESS_KEY="new-access-key" --service kova-workers-production
-railway variables set S3_SECRET_KEY="new-secret-key" --service kova-workers-production
+# 2. SSH into Hetzner VPS and update .env
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+sed -i "s|^S3_ACCESS_KEY=.*|S3_ACCESS_KEY=new-access-key|" .env
+sed -i "s|^S3_SECRET_KEY=.*|S3_SECRET_KEY=new-secret-key|" .env
 
-# 3. Services auto-redeploy
+# 3. Restart services that use R2
+docker compose -f docker-compose.production.yml restart kova-api kova-workers
+
 # 4. Verify file upload works (upload a test file via API)
 # 5. Revoke old key pair in Cloudflare dashboard
 ```
@@ -1135,8 +1355,8 @@ If a secret is suspected to be compromised:
 ```
 1. IMMEDIATELY rotate the secret using the procedures above
 2. Check access logs:
-   - Railway: railway logs --service <service> --since 24h | grep -i "unauthorized\|error\|suspicious"
-   - Neon: Check Neon audit logs for unusual queries
+   - Hetzner VPS: ssh deploy@<VPS_HOST> "docker compose -f /opt/kova/docker-compose.production.yml logs --since 24h | grep -i 'unauthorized\|error\|suspicious'"
+   - PostgreSQL: Check pg_stat_activity for unknown connections
    - Cloudflare: Check R2 access logs for unknown IPs
    - Anthropic: Check usage dashboard for unexpected API calls
 3. Identify the breach vector:
@@ -1220,7 +1440,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 | Error rate (5xx) | Sentry | Percentage of requests returning 500. Should be < 0.1%. |
 | Error rate (4xx) | Axiom | Percentage of client errors. Spikes indicate API misuse or breaking changes. |
 | Request throughput (req/s) | Axiom | Overall load. Used for capacity planning. |
-| Active database connections | Neon dashboard | Should stay under 80% of max pool size. |
+| Active database connections | `pg_stat_activity` on VPS Postgres | Should stay under 80% of max pool size. |
 | Response size (bytes) | Axiom | Unusually large responses indicate N+1 queries or missing pagination. |
 
 ### Queue Metrics
@@ -1247,19 +1467,19 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 
 | Metric | Source | What It Tells You |
 |--------|--------|-------------------|
-| Active connections | Neon dashboard | Should be < 80% of pool max. |
-| Query latency (P95) | Neon dashboard | Slow queries. > 500ms P95 = investigate. |
-| Disk usage | Neon dashboard | Capacity planning. Alert at 80%. |
-| Replication lag | Neon dashboard | How far behind read replicas are. > 10s = alert. |
-| Transaction rate | Neon dashboard | Throughput. Correlate with API request rate. |
+| Active connections | `pg_stat_activity` query on VPS Postgres | Should be < 80% of pool max. |
+| Query latency (P95) | `pg_stat_statements` extension / Axiom | Slow queries. > 500ms P95 = investigate. |
+| Disk usage | `docker exec kova-postgres du -sh /var/lib/postgresql/data` | Capacity planning. Alert at 80% of VPS disk. |
+| Transaction rate | `pg_stat_database` query | Throughput. Correlate with API request rate. |
 
 ### Infrastructure Metrics
 
 | Metric | Source | What It Tells You |
 |--------|--------|-------------------|
-| CPU utilization | Railway metrics | Per-service CPU. > 80% sustained = scale up. |
-| Memory utilization | Railway metrics | Per-service memory. > 80% = scale up or investigate leak. |
-| Redis memory usage | Upstash dashboard | Should stay under max memory. |
+| CPU utilization | `docker stats` / node_exporter on Hetzner VPS | Per-container and host CPU. > 80% sustained = scale up VPS. |
+| Memory utilization | `docker stats` / node_exporter on Hetzner VPS | Per-container and host memory. > 80% = scale up VPS or investigate leak. |
+| Disk usage | Hetzner VPS (`df -h`) | Docker volumes + images. > 80% = prune old images or resize disk. |
+| Redis memory usage | `redis-cli INFO memory` on VPS | Should stay under configured maxmemory. |
 | R2 storage usage | Cloudflare dashboard | Capacity planning. |
 | Outreach bounce rate | Custom metric | Per sending domain. > 5% = pause domain, investigate. |
 
@@ -1280,9 +1500,9 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 | Outreach bounce rate > 5% | Any sending domain exceeds 5% bounce rate | P2 | Slack #alerts |
 | AI service failure rate > 10% | Claude API calls failing > 10% in 5-minute window | P2 | Slack #alerts |
 | AI service fully down | All Claude API calls failing for 5 minutes | P1 | Slack #alerts + PagerDuty on-call |
-| Disk usage > 80% | Any Railway service or Neon database | P3 | Slack #alerts |
-| Redis memory > 80% | Upstash memory usage exceeds 80% of plan limit | P2 | Slack #alerts |
-| SSL certificate expiry < 14 days | Any domain's SSL cert expires within 14 days | P3 | Slack #alerts |
+| Disk usage > 80% | Hetzner VPS disk or any Docker volume | P3 | Slack #alerts |
+| Redis memory > 80% | Redis memory usage exceeds 80% of configured maxmemory on Hetzner VPS | P2 | Slack #alerts |
+| SSL certificate expiry < 14 days | Any domain's SSL cert expires within 14 days (Caddy auto-renews, but monitor as fallback) | P3 | Slack #alerts |
 
 ## 6.4 Dashboard Setup
 
@@ -1321,7 +1541,7 @@ The primary ops dashboard displayed on the team's wall monitor and accessible at
 
 - Database connections (gauge).
 - Redis memory usage (gauge).
-- CPU/Memory per Railway service (multi-line chart).
+- CPU/Memory per Docker container on Hetzner VPS (multi-line chart).
 - R2 storage usage (single stat).
 
 ---
@@ -1332,86 +1552,96 @@ The primary ops dashboard displayed on the team's wall monitor and accessible at
 
 | Service | Scaling Model | Mechanism | Trigger |
 |---------|--------------|-----------|---------|
-| apps/api | **Horizontal** | Add Railway replicas | CPU > 70% sustained or latency P95 > 500ms |
-| apps/workers | **Horizontal** | Add Railway replicas (more Celery workers) | Queue depth > 5,000 sustained for 10 minutes |
-| apps/scraper | **Horizontal** | Add Railway replicas (more scraper workers) | Scraping queue depth > 2,000 |
-| apps/outreach | **Horizontal** | Add Railway replicas | Outreach queue depth > 1,000 |
+| apps/api | **Vertical first**, then **horizontal** | Increase `--workers` flag in uvicorn, or upgrade Hetzner VPS. Later: multiple VPS behind a load balancer. | CPU > 70% sustained or latency P95 > 500ms |
+| apps/workers | **Vertical first**, then **horizontal** | Increase `--concurrency` flag, or add `replicas` in docker-compose, or add a second VPS | Queue depth > 5,000 sustained for 10 minutes |
+| apps/scraper | **Vertical** | Increase `--concurrency` flag or add `replicas` in docker-compose | Scraping queue depth > 2,000 |
+| apps/outreach | **Vertical** | Increase `--concurrency` flag | Outreach queue depth > 1,000 |
 | apps/web | **Automatic** | Vercel auto-scales serverless functions | Vercel handles this |
 | apps/cloud | **Automatic** | Vercel auto-scales | Vercel handles this |
 | apps/admin | **Not needed** | Internal use only, low traffic | -- |
-| PostgreSQL | **Vertical** (primary) + **Horizontal** (read replicas) | Neon auto-scaling (compute) + read replicas | Query latency P95 > 200ms or connection count > 80% |
-| Redis | **Vertical** | Upstash plan upgrade | Memory usage > 80% |
-| Typesense | **Horizontal** | Add nodes to cluster | Search latency P95 > 100ms |
+| PostgreSQL | **Vertical** | Upgrade Hetzner VPS (more RAM, CPU) or tune `postgresql.conf`. Later: add read replicas on a second VPS. | Query latency P95 > 200ms or connection count > 80% |
+| Redis | **Vertical** | Increase `maxmemory` config on VPS. Upgrade VPS if needed. | Memory usage > 80% |
+| Typesense | **Vertical** | Increase VPS resources. Later: multi-node cluster across VPSes. | Search latency P95 > 100ms |
 
-## 7.2 Auto-Scaling Configuration
+## 7.2 Scaling Procedures
 
-### Railway API Service Auto-Scaling
+### Vertical Scaling (Hetzner VPS Upgrade)
+
+The primary scaling path is vertical: upgrade the Hetzner VPS to a larger instance.
 
 ```bash
-# Railway does not have built-in auto-scaling; use GitHub Actions with a cron trigger
-# to check metrics and scale accordingly.
+# 1. Check current resource usage
+ssh deploy@<PRODUCTION_VPS_HOST>
+docker stats --no-stream
+free -h
+df -h
 
-# .github/workflows/autoscale.yml
-name: Autoscale API
-on:
-  schedule:
-    - cron: '*/5 * * * *'  # Every 5 minutes
+# 2. If CPU or memory is consistently > 80%, upgrade the VPS:
+#    Hetzner Cloud Console > Servers > select server > Rescale
+#    - CX21 (2 vCPU, 4 GB RAM) -> CX31 (2 vCPU, 8 GB RAM)
+#    - CX31 -> CX41 (4 vCPU, 16 GB RAM)
+#    - CX41 -> CX51 (8 vCPU, 32 GB RAM)
+#    NOTE: Hetzner rescale requires a brief server restart (~1-2 min downtime).
+#    Schedule during low-traffic hours.
 
-jobs:
-  check-and-scale:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check API metrics and scale
-        run: |
-          # Query Axiom for API latency P95 over last 5 minutes
-          P95=$(curl -s -H "Authorization: Bearer $AXIOM_TOKEN" \
-            "https://api.axiom.co/v1/datasets/kova-api/query" \
-            -d '{"apl":"kova-api | where _time > ago(5m) | summarize p95=percentile(duration_ms, 95)"}' \
-            | jq '.tables[0].data[0].p95')
-
-          CURRENT_REPLICAS=$(railway service info kova-api-production --json | jq '.replicas')
-
-          if [ "$(echo "$P95 > 500" | bc)" -eq 1 ] && [ "$CURRENT_REPLICAS" -lt 8 ]; then
-            NEW_COUNT=$((CURRENT_REPLICAS + 1))
-            railway service update kova-api-production --replicas $NEW_COUNT
-            echo "Scaled API to $NEW_COUNT replicas (P95: ${P95}ms)"
-          elif [ "$(echo "$P95 < 200" | bc)" -eq 1 ] && [ "$CURRENT_REPLICAS" -gt 2 ]; then
-            NEW_COUNT=$((CURRENT_REPLICAS - 1))
-            railway service update kova-api-production --replicas $NEW_COUNT
-            echo "Scaled API down to $NEW_COUNT replicas (P95: ${P95}ms)"
-          fi
-        env:
-          AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN }}
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+# 3. After rescale, services restart automatically (Docker daemon restarts with OS).
+#    Verify health:
+curl -sf https://api.kova.sh/health | jq .
 ```
 
-### Celery Worker Auto-Scaling
+### Horizontal Scaling (Multiple Containers)
+
+Before needing a second VPS, you can scale individual services by running multiple container replicas via docker-compose `deploy.replicas` or by increasing concurrency flags.
 
 ```bash
-# Check queue depth and scale workers
-QUEUE_DEPTH=$(redis-cli -u "$REDIS_URL" llen celery)
+# Scale API workers (uvicorn processes inside the container)
+# Edit docker-compose.production.yml and increase --workers flag
+# Or set via environment variable:
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+# Increase API workers from 4 to 8
+sed -i "s/--workers 4/--workers 8/" docker-compose.production.yml
+docker compose -f docker-compose.production.yml up -d kova-api
+```
+
+### Celery Worker Scaling
+
+```bash
+# Check queue depth and scale by increasing concurrency
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+
+QUEUE_DEPTH=$(docker exec kova-redis redis-cli llen celery)
+echo "Queue depth: $QUEUE_DEPTH"
 
 if [ "$QUEUE_DEPTH" -gt 5000 ]; then
-  railway service update kova-workers-production --replicas 4
-elif [ "$QUEUE_DEPTH" -gt 2000 ]; then
-  railway service update kova-workers-production --replicas 3
+  # Increase concurrency on workers
+  sed -i "s/CELERY_CONCURRENCY=.*/CELERY_CONCURRENCY=8/" .env
+  docker compose -f docker-compose.production.yml restart kova-workers
 elif [ "$QUEUE_DEPTH" -lt 500 ]; then
-  railway service update kova-workers-production --replicas 2
+  # Scale back to normal
+  sed -i "s/CELERY_CONCURRENCY=.*/CELERY_CONCURRENCY=4/" .env
+  docker compose -f docker-compose.production.yml restart kova-workers
 fi
 ```
 
+### Scaling to Multiple VPS (Future)
+
+When a single VPS is no longer sufficient:
+
+1. **Separate infrastructure VPS:** Move PostgreSQL, Redis, and Typesense to a dedicated Hetzner VPS.
+2. **Load-balanced API VPS:** Run API containers on 2+ VPS behind Cloudflare load balancing or a Hetzner Load Balancer.
+3. **Dedicated worker VPS:** Run Celery workers, scrapers, and outreach on a separate VPS to avoid competing with the API for resources.
+
 ## 7.3 Database Connection Pooling
 
-### Neon Built-In Pooling
+### SQLAlchemy Connection Pool
 
-Neon provides a PgBouncer-compatible pooling endpoint. Use the `-pooler` connection string suffix for application connections.
+Since PostgreSQL runs on the same VPS as the API, connection overhead is minimal. SQLAlchemy's built-in pool is sufficient. If needed later, add a PgBouncer sidecar container.
 
 ```
-# Direct connection (for migrations, admin queries)
-postgres://kova:pass@ep-xyz.us-east-2.aws.neon.tech/kova_production?sslmode=require
-
-# Pooled connection (for API and workers)
-postgres://kova:pass@ep-xyz-pooler.us-east-2.aws.neon.tech/kova_production?sslmode=require
+# Connection string (all services connect via Docker network)
+postgres://kova:pass@postgres:5432/kova_production
 ```
 
 **SQLAlchemy pool configuration (apps/api):**
@@ -1427,18 +1657,18 @@ engine = create_async_engine(
 )
 ```
 
-**Connection budget:**
-- Neon Pro: 300 max connections per endpoint.
-- API (4 replicas x 30 connections each): 120 connections.
-- Workers (2 replicas x 20 connections each): 40 connections.
-- Scraper (1 replica x 10 connections): 10 connections.
-- Outreach (1 replica x 10 connections): 10 connections.
+**Connection budget (PostgreSQL default: 100 max connections, tune via `max_connections` in `postgresql.conf`):**
+- API (1 container, pool_size=20, max_overflow=10): up to 30 connections.
+- Workers (1 container x 20 connections): 20 connections.
+- Scraper (1 container x 10 connections): 10 connections.
+- Outreach (1 container x 10 connections): 10 connections.
 - Migrations/admin: 5 connections reserved.
-- Total: 185 / 300 max (61% utilization at baseline).
+- Total: 75 / 100 max (75% utilization at baseline).
+- If connection count grows, increase `max_connections` or add PgBouncer as a sidecar container.
 
 ## 7.4 Redis Memory Management
 
-**Memory budget (Upstash Pro: 1 GB max):**
+**Memory budget (configured via `maxmemory` in Redis, set to 1 GB initially; increase as VPS allows):**
 
 | Usage | Estimated Size | Eviction Priority |
 |-------|---------------|-------------------|
@@ -1453,23 +1683,26 @@ engine = create_async_engine(
 **Memory management commands:**
 
 ```bash
+# SSH into VPS and run redis-cli commands via the container
+ssh deploy@<PRODUCTION_VPS_HOST>
+
 # Check current memory usage
-redis-cli -u "$REDIS_URL" INFO memory | grep used_memory_human
+docker exec kova-redis redis-cli INFO memory | grep used_memory_human
 
 # Check key count per database
-redis-cli -u "$REDIS_URL" INFO keyspace
+docker exec kova-redis redis-cli INFO keyspace
 
 # Flush expired match score cache (if memory is high)
-redis-cli -u "$REDIS_URL" -n 2 --scan --pattern "match_cache:*" | \
-  while read key; do redis-cli -u "$REDIS_URL" -n 2 TTL "$key" | \
-  grep -q "^-1$" && redis-cli -u "$REDIS_URL" -n 2 DEL "$key"; done
+docker exec kova-redis redis-cli -n 2 --scan --pattern "match_cache:*" | \
+  while read key; do docker exec kova-redis redis-cli -n 2 TTL "$key" | \
+  grep -q "^-1$" && docker exec kova-redis redis-cli -n 2 DEL "$key"; done
 
 # Set TTL on all match cache keys (1 hour)
-redis-cli -u "$REDIS_URL" -n 2 --scan --pattern "match_cache:*" | \
-  xargs -I {} redis-cli -u "$REDIS_URL" -n 2 EXPIRE {} 3600
+docker exec kova-redis redis-cli -n 2 --scan --pattern "match_cache:*" | \
+  xargs -I {} docker exec kova-redis redis-cli -n 2 EXPIRE {} 3600
 
 # Nuclear option: flush only the cache database (not the task queue)
-redis-cli -u "$REDIS_URL" -n 2 FLUSHDB
+docker exec kova-redis redis-cli -n 2 FLUSHDB
 ```
 
 ---
@@ -1500,18 +1733,20 @@ MINUTE 5-15: TRIAGE AND COMMUNICATE
      curl -sf https://api.kova.sh/health | jq .
      curl -sf https://kova.sh/api/health
      curl -sf https://cloud.kova.sh/api/health
-  5. Check Railway service logs:
-     railway logs --service kova-api-production --since 15m
-     railway logs --service kova-workers-production --since 15m
+  5. Check Docker container logs on Hetzner VPS:
+     ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 15m kova-api"
+     ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 15m kova-workers"
   6. Check database:
-     psql "$PRODUCTION_DATABASE_URL" -c "SELECT 1;"
+     ssh deploy@<PRODUCTION_VPS_HOST> "docker exec kova-postgres psql -U kova kova_production -c 'SELECT 1;'"
   7. Post status page update (Better Uptime):
      "We are investigating an issue affecting [service]. Updates to follow."
 
 MINUTE 15-60: MITIGATE
-  8. If API is down: check Railway for crash loops, rollback to last working deploy
-     railway rollback --service kova-api-production --to <last-known-good>
-  9. If database is unreachable: check Neon status page, try connecting directly
+  8. If API is down: check Docker for crash loops, rollback to last working image
+     ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml ps"
+     ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<last-known-good>/' .env && docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d"
+  9. If database is unreachable: check if Postgres container is running, check Hetzner VPS status
+     ssh deploy@<PRODUCTION_VPS_HOST> "docker ps | grep postgres"
   10. If it is a bad deploy: rollback (see Section 3.2)
   11. If it is a bad migration: see Section 4.4
   12. If it is a DDoS: enable Cloudflare "Under Attack" mode
@@ -1658,66 +1893,84 @@ Post-mortems are blameless. They focus on systems and processes, not individuals
 
 | Metric | Target | Meaning |
 |--------|--------|---------|
-| **RPO (Recovery Point Objective)** | < 1 minute | Maximum data loss on database failure. Achieved via Neon PITR (continuous WAL archival). |
+| **RPO (Recovery Point Objective)** | < 24 hours (nightly backup) | Maximum data loss on database failure. Achieved via nightly `pg_dump` to R2. Can improve to < 1 minute with WAL archiving to R2 if needed. |
 | **RTO (Recovery Time Objective)** | < 30 minutes (P1), < 4 hours (P2) | Maximum time to restore service. |
 
 ## 9.2 Database Failover Procedure
 
-### Neon-Managed Failover (Primary Scenario)
+### Hetzner VPS Database Failover
 
-Neon handles primary database failover automatically. If the primary compute instance fails, Neon provisions a replacement.
+PostgreSQL runs as a Docker container on the Hetzner VPS. If the container crashes, Docker automatically restarts it (via `restart: unless-stopped` policy in docker-compose). If the VPS itself is down:
 
-**If automatic failover does not recover:**
+**VPS down -- spin up a replacement:**
 
 ```bash
-# 1. Check Neon status
-curl -s https://neonstatus.com/api/v2/summary.json | jq '.status'
+# 1. Provision a new Hetzner VPS (same spec or larger)
+#    Hetzner Cloud Console > Servers > Add Server
+#    Select the same datacenter, OS image (Ubuntu 22.04), and SSH key
 
-# 2. If Neon is experiencing a regional outage, restore from our logical backup to a new provider
+# 2. Install Docker on the new VPS
+ssh root@<NEW_VPS_IP> "curl -fsSL https://get.docker.com | sh"
 
-# 3. Spin up a temporary Postgres instance on Railway
-railway service create --name kova-db-emergency --type postgres
+# 3. Copy the production docker-compose and .env from the repo / backup
+scp docker-compose.production.yml deploy@<NEW_VPS_IP>:/opt/kova/
+scp .env.production deploy@<NEW_VPS_IP>:/opt/kova/.env
 
-# 4. Get the temporary database URL
-TEMP_DB_URL=$(railway service info kova-db-emergency --json | jq -r '.connection_uri')
+# 4. Download latest backup from R2
+ssh deploy@<NEW_VPS_IP> "
+  LATEST_BACKUP=\$(aws s3 ls s3://kova-backups/nightly/ --endpoint-url '$R2_ENDPOINT' | sort | tail -1 | awk '{print \$4}')
+  aws s3 cp \"s3://kova-backups/nightly/\${LATEST_BACKUP}\" /tmp/restore.sql.gz --endpoint-url '$R2_ENDPOINT'
+  gunzip /tmp/restore.sql.gz
+"
 
-# 5. Download latest backup from R2
-LATEST_BACKUP=$(aws s3 ls s3://kova-backups/nightly/ --endpoint-url "$R2_ENDPOINT" \
-  | sort | tail -1 | awk '{print $4}')
-aws s3 cp "s3://kova-backups/nightly/${LATEST_BACKUP}" /tmp/restore.sql.gz --endpoint-url "$R2_ENDPOINT"
-gunzip /tmp/restore.sql.gz
+# 5. Start infrastructure containers first (Postgres, Redis, Typesense)
+ssh deploy@<NEW_VPS_IP> "cd /opt/kova && docker compose -f docker-compose.production.yml up -d postgres redis typesense"
 
-# 6. Restore into temporary database
-psql "$TEMP_DB_URL" < /tmp/restore.sql
+# 6. Restore the database
+ssh deploy@<NEW_VPS_IP> "docker exec -i kova-postgres psql -U kova kova_production < /tmp/restore.sql"
 
-# 7. Run any migrations that occurred after the backup
-DATABASE_URL="$TEMP_DB_URL" uv run alembic upgrade head
+# 7. Run pending migrations
+DATABASE_URL="postgres://kova:pass@<NEW_VPS_IP>:5432/kova_production" uv run alembic upgrade head
 
-# 8. Point all services to the temporary database
-railway variables set DATABASE_URL="$TEMP_DB_URL" --service kova-api-production
-railway variables set DATABASE_URL="$TEMP_DB_URL" --service kova-workers-production
-railway variables set DATABASE_URL="$TEMP_DB_URL" --service kova-scraper-production
-railway variables set DATABASE_URL="$TEMP_DB_URL" --service kova-outreach-production
+# 8. Start all backend services
+ssh deploy@<NEW_VPS_IP> "cd /opt/kova && docker compose -f docker-compose.production.yml up -d"
 
-# 9. Services auto-redeploy. Verify health.
+# 9. Update Cloudflare DNS to point api.kova.sh to the new VPS IP
+# 10. Verify health
 curl -sf https://api.kova.sh/health | jq .
-
-# 10. After Neon recovers: migrate data back, update connection strings, decommission temporary DB.
 ```
 
-### Neon Point-in-Time Recovery
+### Restore from Nightly Backup
 
 ```bash
-# Restore to a specific timestamp (e.g., right before a data corruption event)
-# 1. Go to Neon Console > Project > Branches
-# 2. Click "Restore" on the production branch
-# 3. Enter the target timestamp (UTC): e.g., 2026-03-29T14:00:00Z
-# 4. Neon creates a restored branch
-# 5. Promote the restored branch to be the new production
-# 6. Update connection strings if the endpoint changed
+# Restore the database from a specific nightly backup (e.g., right before a data corruption event)
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+
+# 1. Stop backend services to prevent writes
+docker compose -f docker-compose.production.yml stop kova-api kova-workers kova-scraper kova-outreach
+
+# 2. Download the desired backup
+BACKUP_FILE="kova_production_20260329_040000.sql.gz"
+aws s3 cp "s3://kova-backups/nightly/${BACKUP_FILE}" /tmp/restore.sql.gz --endpoint-url "$R2_ENDPOINT"
+gunzip /tmp/restore.sql.gz
+
+# 3. Drop and recreate the database
+docker exec kova-postgres psql -U kova -c "DROP DATABASE kova_production;"
+docker exec kova-postgres psql -U kova -c "CREATE DATABASE kova_production;"
+
+# 4. Restore
+docker exec -i kova-postgres psql -U kova kova_production < /tmp/restore.sql
+
+# 5. Run pending migrations
+DATABASE_URL="$PRODUCTION_DATABASE_URL" uv run alembic upgrade head
+
+# 6. Restart services
+docker compose -f docker-compose.production.yml up -d
+
 # 7. Verify data integrity
-psql "$RESTORED_DB_URL" -c "SELECT count(*) FROM jobs WHERE status = 'active';"
-psql "$RESTORED_DB_URL" -c "SELECT max(created_at) FROM applications;"
+docker exec kova-postgres psql -U kova kova_production -c "SELECT count(*) FROM jobs WHERE status = 'active';"
+docker exec kova-postgres psql -U kova kova_production -c "SELECT max(created_at) FROM applications;"
 ```
 
 ## 9.3 Full System Restore from Backup
@@ -1725,66 +1978,61 @@ psql "$RESTORED_DB_URL" -c "SELECT max(created_at) FROM applications;"
 This procedure restores the entire Kova platform from scratch (e.g., after a catastrophic failure of all infrastructure).
 
 ```bash
-# STEP 1: Provision infrastructure
-# 1a. Create Neon project
-neon projects create --name kova-production-restored --region aws-us-east-2
+# STEP 1: Provision a new Hetzner VPS
+# Hetzner Cloud Console > Servers > Add Server
+# Select: Ubuntu 22.04, CX41 (or matching current spec), same datacenter, add SSH key
 
-# 1b. Create Upstash Redis instance
-# (Via Upstash console -- no CLI for creation)
+# STEP 2: Install Docker on the new VPS
+ssh root@<NEW_VPS_IP> "curl -fsSL https://get.docker.com | sh && usermod -aG docker deploy"
 
-# 1c. Create Typesense Cloud cluster
-# (Via Typesense Cloud console)
+# STEP 3: Copy deployment files
+scp docker-compose.production.yml deploy@<NEW_VPS_IP>:/opt/kova/
+scp Caddyfile deploy@<NEW_VPS_IP>:/opt/kova/
+scp .env.production deploy@<NEW_VPS_IP>:/opt/kova/.env
 
-# 1d. Create Railway services
-railway project create --name kova-production-restored
-railway service create --name kova-api
-railway service create --name kova-workers
-railway service create --name kova-scraper
-railway service create --name kova-outreach
+# STEP 4: Start infrastructure containers
+ssh deploy@<NEW_VPS_IP> "cd /opt/kova && docker compose -f docker-compose.production.yml up -d postgres redis typesense"
 
-# STEP 2: Restore database
+# STEP 5: Restore database from backup
 LATEST_BACKUP=$(aws s3 ls s3://kova-backups/nightly/ --endpoint-url "$R2_ENDPOINT" \
   | sort | tail -1 | awk '{print $4}')
 aws s3 cp "s3://kova-backups/nightly/${LATEST_BACKUP}" /tmp/restore.sql.gz \
   --endpoint-url "$R2_ENDPOINT"
 gunzip /tmp/restore.sql.gz
-psql "$NEW_DB_URL" < /tmp/restore.sql
-DATABASE_URL="$NEW_DB_URL" uv run alembic upgrade head
+scp /tmp/restore.sql deploy@<NEW_VPS_IP>:/tmp/restore.sql
+ssh deploy@<NEW_VPS_IP> "docker exec -i kova-postgres psql -U kova kova_production < /tmp/restore.sql"
 
-# STEP 3: Configure environment variables on all Railway services
-# (Set all variables from the Environment Variable Matrix in Section 1.4
-#  with new connection strings)
+# STEP 6: Run pending migrations
+DATABASE_URL="postgres://kova:pass@<NEW_VPS_IP>:5432/kova_production" uv run alembic upgrade head
 
-# STEP 4: Deploy code to Railway services
-railway up --service kova-api --environment production
-railway up --service kova-workers --environment production
-railway up --service kova-scraper --environment production
-railway up --service kova-outreach --environment production
+# STEP 7: Pull and start all backend service containers
+ssh deploy@<NEW_VPS_IP> "cd /opt/kova && echo '<GHCR_TOKEN>' | docker login ghcr.io -u kova-sh --password-stdin"
+ssh deploy@<NEW_VPS_IP> "cd /opt/kova && docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d"
 
-# STEP 5: Rebuild Typesense search index
+# STEP 8: Rebuild Typesense search index
 curl -sf https://NEW_API_URL/admin/reindex-search \
   -H "Authorization: Bearer $ADMIN_API_KEY" \
   -X POST
 
-# STEP 6: Deploy frontends to Vercel
+# STEP 9: Deploy frontends to Vercel
 # Push to main branch -- Vercel auto-deploys
-# Update NEXT_PUBLIC_API_URL if the API URL changed
+# Update NEXT_PUBLIC_API_URL in Vercel dashboard if the API URL changed
 
-# STEP 7: Update DNS (Cloudflare)
-# Point api.kova.sh to new Railway service URL
-# Point kova.sh to new Vercel deployment
+# STEP 10: Update DNS (Cloudflare)
+# Point api.kova.sh to new Hetzner VPS IP (Caddy handles HTTPS)
+# Frontends (kova.sh, cloud.kova.sh, admin.kova.sh) still point to Vercel
 
-# STEP 8: Verify everything
+# STEP 11: Verify everything
 curl -sf https://api.kova.sh/health | jq .
 curl -sf https://kova.sh/api/health
 curl -sf https://cloud.kova.sh/api/health
 
-# STEP 9: Notify team and update status page
+# STEP 12: Notify team and update status page
 ```
 
 ## 9.4 DNS Failover
 
-DNS is managed through Cloudflare. If a backend goes down and cannot be quickly restored, DNS can be pointed to a maintenance page.
+DNS is managed through Cloudflare. Caddy on the Hetzner VPS handles HTTPS termination for `api.kova.sh` via Let's Encrypt. If the backend goes down and cannot be quickly restored, DNS can be pointed to a maintenance page.
 
 ```bash
 # Point api.kova.sh to a maintenance endpoint
@@ -1833,7 +2081,7 @@ export default {
 
 # 10. Runbook Procedures
 
-Step-by-step instructions for common operations. Every procedure assumes you have the relevant CLI tools installed (`railway`, `vercel`, `uv`, `psql`, `redis-cli`, `aws`) and environment variables set.
+Step-by-step instructions for common operations. Every procedure assumes you have SSH access to the Hetzner VPS and relevant CLI tools installed (`docker`, `vercel`, `uv`, `psql`, `redis-cli`, `aws`) and environment variables set.
 
 ## 10.1 Deploy a New Version of the API
 
@@ -1844,7 +2092,10 @@ gh run list --branch main --limit 5
 # 2. Create a release tag
 git tag -a v1.2.3 -m "Release 1.2.3: add messages table, fix match scoring bug"
 git push origin v1.2.3
-# This triggers the deploy-production.yml workflow
+# This triggers the deploy-production.yml workflow:
+#   - Builds Docker images for api, workers, scraper, outreach
+#   - Pushes to ghcr.io
+#   - SSHs into Hetzner VPS, pulls new images, restarts containers
 
 # 3. Monitor the deploy workflow
 gh run watch $(gh run list --workflow deploy-production.yml --limit 1 --json databaseId -q '.[0].databaseId')
@@ -1858,30 +2109,33 @@ curl -sf https://api.kova.sh/health | jq .
 # Open Axiom: check error rate dashboard
 
 # 6. If something is wrong, rollback immediately
-railway rollback --service kova-api-production --to <previous-deployment-id>
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<previous-tag>/' .env && docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d"
 ```
 
 ## 10.2 Roll Back a Bad Deploy
 
 ```bash
-# 1. Identify the bad deploy
-railway deployments list --service kova-api-production
-# Note the deployment ID of the last known good version
+# 1. SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
 
-# 2. Rollback the API
-railway rollback --service kova-api-production --to <good-deployment-id>
+# 2. Check the current image tags
+docker compose -f docker-compose.production.yml ps
+docker inspect kova-api | jq '.[0].Config.Image'
 
-# 3. Wait for the rollback to complete (usually < 30 seconds)
-sleep 30
+# 3. Rollback to the previous image tag (git SHA or version)
+#    Look at ghcr.io package history or git log for the previous good tag
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=<previous-good-tag>/" .env
 
-# 4. Verify health
+# 4. Pull the old images and restart
+docker compose -f docker-compose.production.yml pull
+docker compose -f docker-compose.production.yml up -d --remove-orphans
+
+# 5. Verify health
 curl -sf https://api.kova.sh/health | jq .
 
-# 5. If workers also need rollback:
-railway rollback --service kova-workers-production --to <good-deployment-id>
-
 # 6. Post in Slack #incidents
-echo "Rolled back API to deployment <id>. Investigating root cause."
+echo "Rolled back backend to image tag <previous-good-tag>. Investigating root cause."
 
 # 7. If a database migration was part of the bad deploy, see Section 4.4
 
@@ -1898,88 +2152,94 @@ vercel promote <previous-deployment-url> --scope kova
 # 2. Add to .env.local.example (committed to git, shows developers what to set)
 echo "NEW_VARIABLE=description-of-what-this-is" >> .env.local.example
 
-# 3. Set in Railway for the relevant services
-railway variables set NEW_VARIABLE="value" --service kova-api-production --environment production
-railway variables set NEW_VARIABLE="value" --service kova-api-staging --environment staging
-# Repeat for workers, scraper, outreach if they need it
+# 3. Add to .env on the Hetzner VPS (for backend services)
+ssh deploy@<PRODUCTION_VPS_HOST> "echo 'NEW_VARIABLE=value' >> /opt/kova/.env"
+# Do the same for staging VPS if applicable:
+ssh deploy@<STAGING_VPS_HOST> "echo 'NEW_VARIABLE=staging-value' >> /opt/kova-staging/.env"
 
-# 4. Set in Vercel if frontend needs it
+# 4. Restart the relevant services to pick up the new variable
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml restart kova-api"
+
+# 5. Set in Vercel dashboard if frontend needs it
 vercel env add NEW_VARIABLE production --scope kova
 vercel env add NEW_VARIABLE preview --scope kova
 
-# 5. Set in GitHub Actions secrets if CI needs it
+# 6. Set in GitHub Actions secrets if CI needs it
 gh secret set NEW_VARIABLE --body "value"
 
-# 6. Update the code to read the new variable with a sensible default
+# 7. Update the code to read the new variable with a sensible default
 #    so that existing environments do not break before the variable is set
 
-# 7. Deploy the code change first (it handles missing variable gracefully),
-#    then set the variable (services auto-redeploy on env var change in Railway)
+# 8. Deploy the code change first (it handles missing variable gracefully),
+#    then set the variable and restart containers
 
-# 8. Verify
-railway logs --service kova-api-production --since 5m | grep NEW_VARIABLE
+# 9. Verify
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 5m kova-api | grep NEW_VARIABLE"
 ```
 
 ## 10.4 Scale Up Workers for Heavy Scraping
 
 ```bash
-# 1. Check current scraping queue depth
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen scraping
+# 1. SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+
+# 2. Check current scraping queue depth
+docker exec kova-redis redis-cli -n 0 llen scraping
 # If output is > 2000, scaling is warranted
 
-# 2. Check current worker count
-railway service info kova-scraper-production --json | jq '.replicas'
+# 3. Increase concurrency on scraper workers (temporary)
+sed -i "s/CELERY_CONCURRENCY=.*/CELERY_CONCURRENCY=16/" .env
+docker compose -f docker-compose.production.yml restart kova-scraper
 
-# 3. Scale up scraper workers
-railway service update kova-scraper-production --replicas 4
+# 4. Monitor queue draining
+watch -n 10 "docker exec kova-redis redis-cli -n 0 llen scraping"
 
-# 4. Optionally increase concurrency per worker (temporary)
-railway variables set CELERY_CONCURRENCY="16" --service kova-scraper-production
+# 5. Once queue is drained (< 100 pending), scale back down
+sed -i "s/CELERY_CONCURRENCY=.*/CELERY_CONCURRENCY=8/" .env
+docker compose -f docker-compose.production.yml restart kova-scraper
 
-# 5. Monitor queue draining
-watch -n 10 "redis-cli -u '$PRODUCTION_REDIS_URL' -n 0 llen scraping"
-
-# 6. Once queue is drained (< 100 pending), scale back down
-railway service update kova-scraper-production --replicas 1
-railway variables set CELERY_CONCURRENCY="8" --service kova-scraper-production
-
-# 7. Check scraper success rate to make sure scaling did not trigger rate limits
-railway logs --service kova-scraper-production --since 30m | grep -c "429\|rate.limit\|blocked"
+# 6. Check scraper success rate to make sure scaling did not trigger rate limits
+docker compose -f docker-compose.production.yml logs --since 30m kova-scraper | grep -c "429\|rate.limit\|blocked"
 ```
 
 ## 10.5 Restart a Stuck Celery Worker
 
 ```bash
-# 1. Check if workers are responding
-railway run --service kova-workers-production -- celery -A apps.workers.main inspect ping
+# 1. SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+
+# 2. Check if workers are responding
+docker exec kova-workers celery -A apps.workers.main inspect ping
 # If no response or timeout, workers are stuck
 
-# 2. Check what tasks are running (may be stuck)
-railway run --service kova-workers-production -- celery -A apps.workers.main inspect active
+# 3. Check what tasks are running (may be stuck)
+docker exec kova-workers celery -A apps.workers.main inspect active
 
-# 3. Check for memory issues
-railway metrics --service kova-workers-production
-# If memory > 90%, likely an OOM-killed worker
+# 4. Check for memory issues
+docker stats --no-stream kova-workers
+# If memory > 90% of container limit, likely an OOM issue
 
-# 4. Restart the service (Railway restarts all replicas)
-railway service restart kova-workers-production
+# 5. Restart the worker container
+docker compose -f docker-compose.production.yml restart kova-workers
 
-# 5. Wait for workers to come back
+# 6. Wait for workers to come back
 sleep 30
 
-# 6. Verify workers are healthy
-railway run --service kova-workers-production -- celery -A apps.workers.main inspect ping
+# 7. Verify workers are healthy
+docker exec kova-workers celery -A apps.workers.main inspect ping
 
-# 7. Check that queued tasks are being processed
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen celery
+# 8. Check that queued tasks are being processed
+docker exec kova-redis redis-cli -n 0 llen celery
 sleep 60
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen celery
+docker exec kova-redis redis-cli -n 0 llen celery
 # Second number should be smaller than the first
 
-# 8. If the worker was stuck on a specific task, check the dead letter queue
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen dead_letter
+# 9. If the worker was stuck on a specific task, check the dead letter queue
+docker exec kova-redis redis-cli -n 0 llen dead_letter
 # If > 0, inspect the failed tasks:
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 lrange dead_letter 0 5
+docker exec kova-redis redis-cli -n 0 lrange dead_letter 0 5
 ```
 
 ## 10.6 Clear and Rebuild the Typesense Search Index
@@ -2072,8 +2332,9 @@ curl -s "https://api.kova.sh/v1/jobs?q=backend+engineer&limit=3" | jq '.data | l
 ```bash
 # Scenario: A user's API key (kova_live_sk_...) has been compromised
 
-# 1. Immediately revoke the compromised key via the database
-psql "$PRODUCTION_DATABASE_URL" -c "
+# 1. Immediately revoke the compromised key via the database (SSH into VPS)
+ssh deploy@<PRODUCTION_VPS_HOST>
+docker exec kova-postgres psql -U kova kova_production -c "
   UPDATE api_keys
   SET revoked_at = NOW()
   WHERE key_prefix = 'kova_live_sk_abc'
@@ -2082,10 +2343,10 @@ psql "$PRODUCTION_DATABASE_URL" -c "
 "
 
 # 2. Flush the key from Redis cache (if API keys are cached)
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 2 DEL "api_key:kova_live_sk_abc"
+docker exec kova-redis redis-cli -n 2 DEL "api_key:kova_live_sk_abc"
 
 # 3. Check audit log for what the compromised key was used for
-psql "$PRODUCTION_DATABASE_URL" -c "
+docker exec kova-postgres psql -U kova kova_production -c "
   SELECT action, resource_type, resource_id, created_at
   FROM audit_log
   WHERE actor_type = 'api'
@@ -2110,7 +2371,7 @@ curl -X POST "https://api.kova.sh/v1/api-keys" \
   }'
 # Save the returned key securely
 
-# 6. Update the key wherever it was used (Railway env vars, board configs, etc.)
+# 6. Update the key wherever it was used (VPS .env, board configs, etc.)
 ```
 
 ## 10.8 Restore Database from Backup
@@ -2118,61 +2379,50 @@ curl -X POST "https://api.kova.sh/v1/api-keys" \
 ```bash
 # Scenario: Need to restore production database from a nightly backup
 
-# 1. Identify which backup to restore
+# 1. SSH into the Hetzner VPS
+ssh deploy@<PRODUCTION_VPS_HOST>
+cd /opt/kova
+
+# 2. Identify which backup to restore
 aws s3 ls s3://kova-backups/nightly/ --endpoint-url "$R2_ENDPOINT" | tail -10
 # Pick the appropriate backup (usually the latest, or one before the incident)
 
-# 2. Download the backup
+# 3. Download the backup
 BACKUP_FILE="kova_production_20260329_040000.sql.gz"
 aws s3 cp "s3://kova-backups/nightly/${BACKUP_FILE}" /tmp/restore.sql.gz \
   --endpoint-url "$R2_ENDPOINT"
 gunzip /tmp/restore.sql.gz
 
-# 3. OPTION A: Restore to the existing Neon production branch (destructive)
-#    WARNING: This replaces all current data with the backup data.
-#    Any data created after the backup timestamp will be lost.
-psql "$PRODUCTION_DATABASE_URL" -c "
-  -- Terminate all other connections
-  SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-  WHERE datname = current_database() AND pid <> pg_backend_pid();
-"
-# Drop and recreate (Neon does not support pg_restore --clean on all objects)
-# Instead, use Neon PITR (preferred -- see Section 9.2)
+# 4. Stop backend services to prevent writes during restore
+docker compose -f docker-compose.production.yml stop kova-api kova-workers kova-scraper kova-outreach
 
-# 3. OPTION B: Restore to a new Neon branch (non-destructive, preferred)
-neon branches create \
-  --name "restored-$(date +%Y%m%d)" \
-  --project-id "$NEON_PROJECT_ID"
+# 5. Drop and recreate the database
+docker exec kova-postgres psql -U kova -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'kova_production' AND pid <> pg_backend_pid();"
+docker exec kova-postgres psql -U kova -c "DROP DATABASE kova_production;"
+docker exec kova-postgres psql -U kova -c "CREATE DATABASE kova_production;"
 
-RESTORED_DB_URL=$(neon connection-string \
-  --branch "restored-$(date +%Y%m%d)" \
-  --project-id "$NEON_PROJECT_ID")
+# 6. Restore the backup
+docker exec -i kova-postgres psql -U kova kova_production < /tmp/restore.sql
 
-psql "$RESTORED_DB_URL" < /tmp/restore.sql
+# 7. Run any pending migrations on the restored database
+DATABASE_URL="$PRODUCTION_DATABASE_URL" uv run alembic upgrade head
 
-# 4. Run any pending migrations on the restored database
-DATABASE_URL="$RESTORED_DB_URL" uv run alembic upgrade head
+# 8. Verify data integrity
+docker exec kova-postgres psql -U kova kova_production -c "SELECT count(*) as jobs FROM jobs WHERE status = 'active';"
+docker exec kova-postgres psql -U kova kova_production -c "SELECT count(*) as candidates FROM candidates;"
+docker exec kova-postgres psql -U kova kova_production -c "SELECT count(*) as applications FROM applications;"
+docker exec kova-postgres psql -U kova kova_production -c "SELECT max(created_at) as latest_record FROM applications;"
 
-# 5. Verify data integrity
-psql "$RESTORED_DB_URL" -c "SELECT count(*) as jobs FROM jobs WHERE status = 'active';"
-psql "$RESTORED_DB_URL" -c "SELECT count(*) as candidates FROM candidates;"
-psql "$RESTORED_DB_URL" -c "SELECT count(*) as applications FROM applications;"
-psql "$RESTORED_DB_URL" -c "SELECT max(created_at) as latest_record FROM applications;"
+# 9. Restart all backend services
+docker compose -f docker-compose.production.yml up -d
 
-# 6. If restoring to a new branch, swap production to the restored branch
-#    Update DATABASE_URL on all Railway services to point to the restored branch
-railway variables set DATABASE_URL="$RESTORED_DB_URL" --service kova-api-production
-railway variables set DATABASE_URL="$RESTORED_DB_URL" --service kova-workers-production
-railway variables set DATABASE_URL="$RESTORED_DB_URL" --service kova-scraper-production
-railway variables set DATABASE_URL="$RESTORED_DB_URL" --service kova-outreach-production
-
-# 7. Rebuild Typesense index from restored data
+# 10. Rebuild Typesense index from restored data
 curl -X POST "https://api.kova.sh/admin/reindex-search" \
   -H "Authorization: Bearer $ADMIN_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"collection": "jobs", "full": true}'
 
-# 8. Verify the platform is working end-to-end
+# 11. Verify the platform is working end-to-end
 curl -sf https://api.kova.sh/health | jq .
 curl -sf "https://api.kova.sh/v1/jobs?limit=1" | jq '.data | length'
 ```
@@ -2185,8 +2435,8 @@ curl -sf "https://api.kova.sh/v1/jobs?limit=1" | jq '.data | length'
 #    Open Axiom: check error rate over last 30 minutes
 
 # 2. Identify the error pattern
-# Check Railway logs for 5xx errors in the last 15 minutes
-railway logs --service kova-api-production --since 15m 2>&1 | grep -E "500|ERROR|Traceback" | head -50
+# Check Docker container logs for 5xx errors in the last 15 minutes
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 15m kova-api 2>&1 | grep -E '500|ERROR|Traceback' | head -50"
 
 # 3. Check if errors are concentrated on specific endpoints
 # Query Axiom for error breakdown
@@ -2197,7 +2447,7 @@ curl -s -H "Authorization: Bearer $AXIOM_TOKEN" \
   }' | jq '.tables[0].data'
 
 # 4. Check if the database is the bottleneck
-psql "$PRODUCTION_DATABASE_URL" -c "
+docker exec kova-postgres psql -U kova kova_production -c "
   SELECT state, count(*)
   FROM pg_stat_activity
   WHERE datname = current_database()
@@ -2206,7 +2456,7 @@ psql "$PRODUCTION_DATABASE_URL" -c "
 # If many connections are in 'active' or 'idle in transaction', there may be a slow query
 
 # 5. Check for long-running queries
-psql "$PRODUCTION_DATABASE_URL" -c "
+docker exec kova-postgres psql -U kova kova_production -c "
   SELECT pid, now() - pg_stat_activity.query_start AS duration, query, state
   FROM pg_stat_activity
   WHERE (now() - pg_stat_activity.query_start) > interval '30 seconds'
@@ -2216,18 +2466,18 @@ psql "$PRODUCTION_DATABASE_URL" -c "
 "
 
 # 6. Check Redis health
-redis-cli -u "$PRODUCTION_REDIS_URL" INFO server | grep -E "uptime|connected_clients"
-redis-cli -u "$PRODUCTION_REDIS_URL" INFO memory | grep used_memory_human
+docker exec kova-redis redis-cli INFO server | grep -E "uptime|connected_clients"
+docker exec kova-redis redis-cli INFO memory | grep used_memory_human
 
 # 7. Check Celery queue health (backed up queues can cause API timeouts)
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen celery
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen matching
-redis-cli -u "$PRODUCTION_REDIS_URL" -n 0 llen email
+docker exec kova-redis redis-cli -n 0 llen celery
+docker exec kova-redis redis-cli -n 0 llen matching
+docker exec kova-redis redis-cli -n 0 llen email
 
 # 8. Check if it is a code regression (recent deploy)
-railway deployments list --service kova-api-production --limit 5
+ssh deploy@<PRODUCTION_VPS_HOST> "docker inspect kova-api | jq '.[0].Config.Image'"
 # If a deploy happened right before the spike, rollback:
-railway rollback --service kova-api-production --to <previous-deployment-id>
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<previous-tag>/' .env && docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d"
 
 # 9. Check if it is an external dependency issue
 # Claude API
@@ -2237,15 +2487,15 @@ curl -sf https://status.anthropic.com/api/v2/summary.json | jq '.status'
 curl -sf "https://$TYPESENSE_URL/health" \
   -H "X-TYPESENSE-API-KEY: $TYPESENSE_API_KEY" | jq .
 
-# Neon
-curl -sf https://neonstatus.com/api/v2/summary.json | jq '.status'
+# PostgreSQL (on VPS)
+ssh deploy@<PRODUCTION_VPS_HOST> "docker exec kova-postgres psql -U kova kova_production -c 'SELECT 1;'"
 
 # 10. If the root cause is identified, apply the fix.
 #     If not, and errors are severe (> 5% error rate), consider:
 #     a. Rolling back to last known good deploy
 #     b. Enabling Cloudflare rate limiting to reduce load
-#     c. Scaling up API replicas to handle the load
-railway service update kova-api-production --replicas 6
+#     c. Scaling up API workers to handle the load (increase uvicorn --workers on VPS)
+ssh deploy@<PRODUCTION_VPS_HOST> "cd /opt/kova && sed -i 's/--workers [0-9]*/--workers 8/' docker-compose.production.yml && docker compose -f docker-compose.production.yml up -d kova-api"
 
 # 11. Document findings in Slack #incidents and schedule post-mortem if P1/P2
 ```
@@ -2258,36 +2508,38 @@ Commands you will reach for most often, on a single page.
 
 ```bash
 # --- HEALTH CHECKS ---
-curl -sf https://api.kova.sh/health | jq .                    # API health
-curl -sf https://kova.sh/api/health | jq .                     # Web health
-railway logs --service kova-api-production --since 15m          # API logs
-railway logs --service kova-workers-production --since 15m      # Worker logs
+curl -sf https://api.kova.sh/health | jq .                                         # API health
+curl -sf https://kova.sh/api/health | jq .                                          # Web health
+ssh deploy@<VPS> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 15m kova-api"     # API logs
+ssh deploy@<VPS> "cd /opt/kova && docker compose -f docker-compose.production.yml logs --since 15m kova-workers" # Worker logs
 
 # --- DEPLOYS ---
-git tag -a v1.2.3 -m "Release 1.2.3" && git push origin v1.2.3  # Trigger prod deploy
+git tag -a v1.2.3 -m "Release 1.2.3" && git push origin v1.2.3  # Trigger prod deploy (builds images, pushes to ghcr.io, SSHs to Hetzner)
 gh run watch                                                       # Watch deploy progress
-railway rollback --service kova-api-production --to <id>           # Rollback API
+# Rollback API to previous image:
+ssh deploy@<VPS> "cd /opt/kova && sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<prev>/' .env && docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d"
 
 # --- DATABASE ---
-uv run alembic current                                          # Current migration
-uv run alembic upgrade head                                     # Apply migrations
-psql "$PRODUCTION_DATABASE_URL" -c "SELECT 1;"                  # Test DB connection
+uv run alembic current                                                              # Current migration
+uv run alembic upgrade head                                                         # Apply migrations
+ssh deploy@<VPS> "docker exec kova-postgres psql -U kova kova_production -c 'SELECT 1;'"  # Test DB connection
 
 # --- QUEUES ---
-redis-cli -u "$REDIS_URL" -n 0 llen celery                     # Default queue depth
-redis-cli -u "$REDIS_URL" -n 0 llen matching                   # Matching queue depth
-redis-cli -u "$REDIS_URL" -n 0 llen scraping                   # Scraping queue depth
-railway service restart kova-workers-production                  # Restart stuck workers
+ssh deploy@<VPS> "docker exec kova-redis redis-cli -n 0 llen celery"               # Default queue depth
+ssh deploy@<VPS> "docker exec kova-redis redis-cli -n 0 llen matching"             # Matching queue depth
+ssh deploy@<VPS> "docker exec kova-redis redis-cli -n 0 llen scraping"             # Scraping queue depth
+ssh deploy@<VPS> "cd /opt/kova && docker compose -f docker-compose.production.yml restart kova-workers"  # Restart stuck workers
 
 # --- SCALING ---
-railway service update kova-api-production --replicas 4          # Scale API
-railway service update kova-workers-production --replicas 4      # Scale workers
-railway service update kova-scraper-production --replicas 2      # Scale scrapers
+# Increase API workers:
+ssh deploy@<VPS> "cd /opt/kova && sed -i 's/--workers [0-9]*/--workers 8/' docker-compose.production.yml && docker compose -f docker-compose.production.yml up -d kova-api"
+# Increase Celery concurrency:
+ssh deploy@<VPS> "cd /opt/kova && sed -i 's/CELERY_CONCURRENCY=.*/CELERY_CONCURRENCY=8/' .env && docker compose -f docker-compose.production.yml restart kova-workers"
 
 # --- SEARCH ---
-curl -s "https://$TYPESENSE_URL/collections/jobs" \
-  -H "X-TYPESENSE-API-KEY: $TYPESENSE_API_KEY" | jq .num_documents  # Index size
+ssh deploy@<VPS> "docker exec kova-typesense curl -s http://localhost:8108/collections/jobs -H 'X-TYPESENSE-API-KEY: \$TYPESENSE_API_KEY'" | jq .num_documents  # Index size
 
 # --- SECRETS ---
-railway variables set KEY="value" --service <svc> --environment production  # Set env var
+ssh deploy@<VPS> "echo 'KEY=value' >> /opt/kova/.env"                              # Add env var on VPS
+ssh deploy@<VPS> "cd /opt/kova && docker compose -f docker-compose.production.yml restart kova-api"  # Restart to pick up
 ```

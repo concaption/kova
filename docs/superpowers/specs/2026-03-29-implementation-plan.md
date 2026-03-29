@@ -42,7 +42,7 @@ This plan covers the full build-out of Kova -- from empty monorepo to beta launc
 ```
 Phase 0: Foundation
   |
-  +-- Monorepo scaffold (turbo.json, pyproject.toml, docker-compose.yml)
+  +-- Monorepo scaffold (turbo.json, pyproject.toml, docker-compose.yml, docker-compose.production.yml)
   |     |
   |     +-- packages/ui (shadcn + design tokens)
   |     +-- packages/config (ESLint, TS config)
@@ -150,7 +150,7 @@ Phase 6: Polish & Launch
 
 ## 3.1 What Gets Built
 
-The skeleton of the entire codebase. Every future phase builds on this foundation: the monorepo structure, shared packages, database schema, auth system, and local development environment.
+The skeleton of the entire codebase. Every future phase builds on this foundation: the monorepo structure, shared packages, database schema, auth system, local development environment, and production deployment infrastructure (Hetzner VPS with Docker, Caddy reverse proxy, GitHub Actions CI/CD).
 
 ## 3.2 Dependencies
 
@@ -168,11 +168,14 @@ kova/
   pnpm-workspace.yaml             # workspace config: apps/*, packages/*
   turbo.json                      # Turborepo pipeline: build, dev, lint, test, typecheck
   pyproject.toml                  # Python workspace root (uv)
-  docker-compose.yml              # Postgres 16, Redis 7, Typesense 27.1
+  docker-compose.yml              # Postgres 16, Redis 7, Typesense 27.1 (local dev)
+  docker-compose.production.yml   # Production config for Hetzner VPS
+  Dockerfile                      # Multi-stage build for FastAPI + Celery workers
+  Caddyfile                       # Caddy reverse proxy config (TLS, routing)
   .env.example                    # Template with all env vars
   .gitignore
   dev.sh                          # Convenience script: starts all services
-  Makefile                        # Common commands: make dev, make test, make migrate
+  Makefile                        # Common commands: make dev, make test, make migrate, make deploy
 ```
 
 **`turbo.json`** pipeline configuration:
@@ -190,11 +193,33 @@ kova/
 }
 ```
 
-**`docker-compose.yml`** (per spec Section 29.4):
+**`docker-compose.yml`** (local dev, per spec Section 29.4):
 - `postgres:16` on port 5432 (user: kova, password: kova, db: kova_dev)
 - `redis:7-alpine` on port 6379
 - `typesense/typesense:27.1` on port 8108 (api key: dev-key)
 - Named volumes: `pgdata`, `tsdata`
+
+**`docker-compose.production.yml`** (Hetzner VPS):
+- `postgres:16` with persistent volume, secure credentials from `.env`
+- `redis:7-alpine` with password, AOF persistence
+- `typesense/typesense:27.1` with persistent volume, production API key
+- `kova-api` -- FastAPI app (built from `Dockerfile`)
+- `kova-worker` -- Celery worker (same image, different entrypoint)
+- `kova-scraper` -- Scraper service (same image, scraper entrypoint)
+- `kova-outreach` -- Outreach service (same image, outreach entrypoint)
+- `caddy` -- Caddy reverse proxy (auto-TLS, routes `api.kova.sh` to FastAPI)
+- Named volumes: `pgdata`, `tsdata`, `redis-data`, `caddy-data`, `caddy-config`
+- Internal Docker network for service-to-service communication
+
+**`Dockerfile`** (multi-stage):
+- Stage 1: Python dependencies via `uv` (cached layer)
+- Stage 2: Copy app code, run as non-root user
+- Entrypoints: `uvicorn` (API), `celery worker` (workers), `python -m apps.scraper` (scraper), `python -m apps.outreach` (outreach)
+
+**`Caddyfile`:**
+- `api.kova.sh` -> reverse proxy to `kova-api:4000`
+- Automatic HTTPS via Let's Encrypt
+- CORS headers, rate limiting, security headers
 
 ### 3.3.2 Shared Packages (TypeScript)
 
@@ -364,8 +389,45 @@ All four apps run on different ports in dev: web=3000, board=3001, cloud=3002, a
 
 **`.github/workflows/deploy-staging.yml`:**
 - Trigger: push to main
-- Deploy API to Railway staging
-- Deploy web/board/cloud to Vercel preview
+- Backend deploy: build Docker image -> push to GitHub Container Registry (ghcr.io) -> SSH into Hetzner VPS -> `docker compose -f docker-compose.production.yml pull && docker compose -f docker-compose.production.yml up -d` -> run Alembic migrations -> health check
+- Frontend deploy: Vercel auto-deploys apps/web, apps/cloud, apps/admin on push to main (preview on PR)
+- OSS board (apps/board): company-deployed (Vercel/Netlify/Docker -- not part of our CI/CD)
+
+### 3.3.8 Production Infrastructure (Hetzner VPS)
+
+**Server setup:**
+- Provision Hetzner VPS (CX31 or higher: 4 vCPU, 8GB RAM, 80GB SSD)
+- Install Docker Engine + Docker Compose plugin
+- Configure UFW firewall: allow 80, 443, 22 only
+- Set up SSH key access, disable password auth
+- Create `deploy` user with Docker group access
+
+**`docker-compose.production.yml`:**
+- All backend services (API, Celery workers, scraper, outreach) run as Docker containers
+- Infrastructure services (PostgreSQL, Redis, Typesense) run alongside on the same VPS
+- Caddy handles TLS termination and reverse proxying
+- All services on internal Docker network; only Caddy exposes ports 80/443
+- Persistent volumes for database data, search indexes, Redis AOF, Caddy certificates
+
+**`Caddyfile` configuration:**
+- `api.kova.sh` -> `kova-api:4000` (FastAPI)
+- Automatic HTTPS via Let's Encrypt
+- Security headers: HSTS, X-Frame-Options, X-Content-Type-Options
+- CORS configured for Vercel frontend domains
+
+**GitHub Actions deploy workflow (`.github/workflows/deploy.yml`):**
+1. Build multi-platform Docker image
+2. Push to GitHub Container Registry (`ghcr.io/kova-sh/kova-api`)
+3. SSH into Hetzner VPS via deploy key
+4. Pull latest images: `docker compose -f docker-compose.production.yml pull`
+5. Rolling restart: `docker compose -f docker-compose.production.yml up -d`
+6. Run Alembic migrations: `docker compose exec kova-api alembic upgrade head`
+7. Health check: `curl -f https://api.kova.sh/health`
+
+**Vercel frontend configuration:**
+- apps/web, apps/cloud, apps/admin connected to Vercel projects
+- Auto-deploy on push to main; preview deploys on PRs
+- Environment variables configured per project (API URL, public keys)
 
 ## 3.4 Exit Criteria
 
@@ -377,6 +439,10 @@ All four apps run on different ports in dev: web=3000, board=3001, cloud=3002, a
 - [ ] Auth flow works end-to-end: magic link send -> verify -> session created -> `GET /auth/me` returns user
 - [ ] OAuth flow works for Google (at minimum)
 - [ ] CI pipeline passes: lint, typecheck, test, build all green
+- [ ] `docker-compose.production.yml` brings up all services on Hetzner VPS (API, workers, Postgres, Redis, Typesense, Caddy)
+- [ ] Caddy serves `api.kova.sh` with valid TLS certificate
+- [ ] GitHub Actions deploy workflow successfully builds, pushes, and deploys to Hetzner VPS
+- [ ] Vercel projects configured and auto-deploying for apps/web, apps/cloud, apps/admin
 - [ ] A developer can clone the repo, run `./dev.sh`, and have everything running in under 5 minutes
 
 ## 3.5 Risks and Mitigations
@@ -1701,9 +1767,11 @@ Per spec Section 32:
 | **Branching** | trunk-based development. Short-lived feature branches. PRs to `main`. |
 | **Commits** | Conventional commits: `feat:`, `fix:`, `chore:`, `docs:`, `test:` |
 | **CI** | Every PR: lint, typecheck, unit test, integration test, build. Every merge to main: E2E + deploy staging. |
-| **Staging** | Automatic deploy on merge to main. Separate staging database and services. |
-| **Production** | Manual promotion from staging with approval. |
-| **Database migrations** | Run automatically before app starts (per spec Section 31). Forward-only, backward-compatible. |
+| **Backend deploy** | GitHub Actions: build Docker image -> push to ghcr.io -> SSH into Hetzner VPS -> `docker compose -f docker-compose.production.yml pull && up -d` -> run migrations -> health check. |
+| **Frontend deploy** | Vercel auto-deploys apps/web, apps/cloud, apps/admin on push to main. Preview deploys on PRs. |
+| **Staging** | Automatic deploy on merge to main. Separate staging database and services on Hetzner VPS. |
+| **Production** | Manual promotion from staging with approval. Same Hetzner VPS workflow targeting production compose file. |
+| **Database migrations** | Run via `docker compose exec kova-api alembic upgrade head` after deploy (per spec Section 31). Forward-only, backward-compatible. |
 | **Feature flags** | Environment variable-based. `FEATURE_{NAME}=true/false`. |
 | **Rollback** | Revert the merge commit. Database migrations are backward-compatible so old code still works. |
 
